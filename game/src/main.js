@@ -28,6 +28,20 @@ const input = createInput();
 const audio = createAudio();
 const SOUND_FOR_EVENT = { punch: 'punch', heavy: 'heavy', block: 'block', special: 'special', ko: 'ko', bell: 'bell' };
 
+/**
+ * The pads for a later sub-step of the same frame: the directions stay
+ * held (a held key must keep walking), but one-frame edges — jump,
+ * attacks, menu taps — are spent after the first sub-step that sees them.
+ * Without this, one tap of W on the select screen cycled the arena two
+ * or three times, because the frame's fixed steps all saw the same pad.
+ */
+function clearEdges(pads) {
+  return pads.map((pad) => ({
+    held: pad.held,
+    pressed: { left: false, right: false, jump: false, block: false, jab: false, kick: false, heavy: false, special: false },
+  }));
+}
+
 function playEvents(events) {
   for (const event of events) {
     const sound = SOUND_FOR_EVENT[event];
@@ -47,6 +61,9 @@ function announce(match) {
 
 if (shot !== null) {
   // Screenshot staging: no loop, no input, just the staged frame, twice.
+  // &arena=N stages the scene on that arena (0 Ember, 1 Frost, 2 Neon).
+  const arenaParam = Number.parseInt(params.get('arena') ?? '', 10);
+  if (Number.isInteger(arenaParam) && arenaParam >= 0 && arenaParam <= 2) match.arena = arenaParam;
   stageShot(shot, match);
   let painted = 0;
   function paint() {
@@ -75,10 +92,14 @@ if (shot !== null) {
       const effectivePads = autoP2
         ? [pads[0], autopilotPad(match, 1, match.random)]
         : pads;
+      let stepPads = effectivePads;
+      let stepConfirm = confirm;
       while (accumulator >= STEP) {
-        const events = stepMatch(match, effectivePads, confirm);
+        const events = stepMatch(match, stepPads, stepConfirm);
         playEvents(events);
         accumulator -= STEP;
+        stepPads = clearEdges(stepPads);
+        stepConfirm = false;
       }
     }
     renderer.draw(match, time);
