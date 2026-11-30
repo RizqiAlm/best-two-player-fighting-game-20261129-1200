@@ -42,6 +42,11 @@ export function createFighter(rosterIndex, x, facing) {
     blocking: false,
     walkPhase: 0, // walk-cycle animation clock
     flashT: 0, // white hit-flash timer
+    dashT: 0, // frames left in a dash burst
+    dashDir: 0, // dash direction while bursting
+    dashCooldown: 0, // ticks before the next dash can start
+    dashLastDir: 0, // direction of the last direction tap
+    dashLastTick: -999, // match tick of that tap
   };
 }
 
@@ -139,4 +144,9 @@ export function resetForRound(fighter, x, facing) {
   fighter.onGround = true;
   fighter.blocking = false;
   fighter.flashT = 0;
+  fighter.dashT = 0;
+  fighter.dashDir = 0;
+  fighter.dashCooldown = 0;
+  fighter.dashLastDir = 0;
+  fighter.dashLastTick = -999;
 }
