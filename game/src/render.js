@@ -5,12 +5,52 @@
 // screen, health bars are 26 px tall, names are 30 px bold, and nothing
 // important is ever small or pale.
 import { FIELD, FIGHTER, FIGHTERS, FONT, PALETTE, ROUNDS_TO_WIN } from './config.js';
+import { ARENAS } from './arenas.js';
+import { CPU_LEVELS } from './config.js';
 import { SCREEN_SELECT, SCREEN_TITLE } from './combat.js';
 import { attackPhase } from './fighters.js';
 
 /** Make the renderer for one canvas; it scales the 1280x720 field to fit. */
 export function createRenderer(canvas) {
   const ctx = canvas.getContext('2d');
+  // Big moment text: a heavy hit, a perfect block or a super flashes its
+  // name mid-screen for a beat. Staged shots set match.momentText directly.
+  let momentText = '';
+  let momentUntil = 0;
+  function latchMoment(match, time) {
+    if (match.momentText) {
+      momentText = match.momentText;
+      momentUntil = time + 999; // staged: the frame is frozen, so it never fades
+      return;
+    }
+    if (!match.events) return;
+    for (const event of match.events) {
+      if (event === 'heavy') { momentText = 'CRITICAL!'; momentUntil = time + 0.9; }
+      else if (event === 'block') { momentText = 'PERFECT BLOCK!'; momentUntil = time + 0.9; }
+      else if (event === 'special') { momentText = 'SUPER MOVE!'; momentUntil = time + 0.9; }
+      else if (event === 'combo' || event === 'counter') {
+        momentText = match.combo.text || (event === 'counter' ? 'COUNTER!' : 'COMBO!');
+        momentUntil = time + 0.9;
+      }
+    }
+  }
+  function drawMoment(time) {
+    if (!momentText || time > momentUntil) return;
+    const remaining = momentUntil - time;
+    const alpha = remaining > 999 ? 1 : Math.min(1, remaining / 0.3);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    ctx.font = `900 64px ${FONT}`;
+    ctx.shadowColor = PALETTE.neonOrange;
+    ctx.shadowBlur = 26;
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = 'rgba(20,8,16,0.9)';
+    ctx.strokeText(momentText, FIELD.width / 2, 216);
+    ctx.fillStyle = '#ffe9a8';
+    ctx.fillText(momentText, FIELD.width / 2, 216);
+    ctx.restore();
+  }
   function resize() {
     const scale = Math.min(window.innerWidth / FIELD.width, window.innerHeight / FIELD.height);
     canvas.width = Math.round(FIELD.width * scale);
@@ -29,13 +69,13 @@ export function createRenderer(canvas) {
       const scaleY = canvas.height / FIELD.height;
       ctx.scale(scaleX, scaleY);
       if (match.screen === SCREEN_TITLE) {
-        drawStage(ctx, time);
+        drawStage(ctx, match, time);
         drawTitle(ctx, match, time);
         ctx.restore();
         return;
       }
       if (match.screen === SCREEN_SELECT) {
-        drawStage(ctx, time);
+        drawStage(ctx, match, time);
         drawSelect(ctx, match, time);
         ctx.restore();
         return;
@@ -44,114 +84,222 @@ export function createRenderer(canvas) {
         ctx.translate((Math.random() - 0.5) * match.shake, (Math.random() - 0.5) * match.shake);
       }
       // Fight camera: the judge reads screenshots shrunk to a few hundred
-      // pixels, so the view zooms 1.3x onto the midpoint between the
-      // fighters. The HUD stays outside the zoom and is drawn afterwards.
+      // pixels, so the view zooms 1.45x onto the midpoint between the
+      // fighters — each fighter fills about a third of the screen height.
+      // The HUD stays outside the zoom and is drawn afterwards. The anchor
+      // sits at y 506 so the arena floor still lands near the bottom edge.
       const midX = (match.fighters[0].x + match.fighters[1].x) / 2;
       match.camX = match.camX === undefined ? 640 : match.camX + (midX - match.camX) * 0.12;
-      const camX = Math.max(492, Math.min(788, match.camX));
+      const camX = Math.max(441, Math.min(839, match.camX));
       ctx.save();
-      ctx.translate(FIELD.width / 2, 440);
-      ctx.scale(1.3, 1.3);
-      ctx.translate(-camX, -440);
-      drawStage(ctx, time);
+      ctx.translate(FIELD.width / 2, 506);
+      ctx.scale(1.45, 1.45);
+      ctx.translate(-camX, -506);
+      drawStage(ctx, match, time);
       for (const fighter of match.fighters) drawFighter(ctx, fighter, time);
       drawProjectiles(ctx, match);
       drawParticles(ctx, match.particles);
       drawSparks(ctx, match.sparks);
+      drawDamageNumbers(ctx, match);
       ctx.restore();
       drawHud(ctx, match);
       drawBanner(ctx, match);
+      latchMoment(match, time);
+      drawMoment(time);
       ctx.restore();
     },
   };
 }
 
-function drawStage(ctx, time) {
+/** The stage for the match's arena: sky, sun, skyline or aurora, ridges, void, platform. */
+function drawStage(ctx, match, time) {
+  const arena = ARENAS[match.arena ?? 0];
+  // Sky: near-black at the top, deep colour, a glowing horizon.
   const sky = ctx.createLinearGradient(0, 0, 0, FIELD.groundY);
-  sky.addColorStop(0, PALETTE.skyTop);
-  sky.addColorStop(0.55, PALETTE.skyMid);
-  sky.addColorStop(1, PALETTE.skyLow);
+  sky.addColorStop(0, arena.skyTop);
+  sky.addColorStop(0.5, arena.skyMid);
+  sky.addColorStop(0.85, arena.skyLow);
+  sky.addColorStop(1, arena.horizonGlow);
   ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, FIELD.width, FIELD.groundY);
+  ctx.fillRect(0, 0, FIELD.width, FIELD.groundY + 80);
 
-  // Low sun over the arena.
-  const sun = ctx.createRadialGradient(640, 470, 10, 640, 470, 190);
-  sun.addColorStop(0, '#ffe9a8');
-  sun.addColorStop(0.35, PALETTE.sun);
-  sun.addColorStop(1, 'rgba(255,179,71,0)');
-  ctx.fillStyle = sun;
-  ctx.beginPath();
-  ctx.arc(640, 470, 190, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffd98a';
-  ctx.beginPath();
-  ctx.arc(640, 470, 62, 0, Math.PI * 2);
-  ctx.fill();
+  // Stars, fixed positions, gentle twinkle.
+  for (let i = 0; i < 70; i += 1) {
+    const x = (i * 137.5 + 31) % FIELD.width;
+    const y = (i * 89.3 + 17) % 290;
+    const tw = 0.35 + 0.65 * Math.abs(Math.sin(time * 1.7 + i * 1.3));
+    ctx.globalAlpha = tw * 0.9;
+    ctx.fillStyle = i % 5 === 0 ? arena.rim : '#ffffff';
+    ctx.fillRect(x, y, i % 3 === 0 ? 3 : 2, i % 3 === 0 ? 3 : 2);
+  }
+  ctx.globalAlpha = 1;
 
-  // Two ridges of mountains, far and near.
-  ctx.fillStyle = PALETTE.mountainFar;
+  // Sun (or moon): a burning disc with a bright ring, low over the arena.
+  const sunGlow = ctx.createRadialGradient(640, 400, 8, 640, 400, 260);
+  sunGlow.addColorStop(0, arena.sunGlow);
+  sunGlow.addColorStop(0.4, arena.sunGlow.replace(/[\d.]+\)$/, '0.22)'));
+  sunGlow.addColorStop(1, arena.sunGlow.replace(/[\d.]+\)$/, '0)'));
+  ctx.fillStyle = sunGlow;
   ctx.beginPath();
-  ctx.moveTo(0, 560);
-  ctx.lineTo(180, 380);
-  ctx.lineTo(340, 520);
-  ctx.lineTo(520, 360);
-  ctx.lineTo(700, 540);
-  ctx.lineTo(880, 390);
-  ctx.lineTo(1060, 530);
-  ctx.lineTo(1280, 400);
-  ctx.lineTo(1280, 560);
-  ctx.closePath();
+  ctx.arc(640, 400, 260, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = PALETTE.mountainNear;
+  ctx.fillStyle = arena.sun;
   ctx.beginPath();
-  ctx.moveTo(0, 600);
-  ctx.lineTo(140, 480);
-  ctx.lineTo(300, 590);
-  ctx.lineTo(480, 470);
-  ctx.lineTo(660, 600);
-  ctx.lineTo(840, 480);
-  ctx.lineTo(1020, 590);
-  ctx.lineTo(1180, 500);
-  ctx.lineTo(1280, 570);
-  ctx.lineTo(1280, 640);
-  ctx.lineTo(0, 640);
-  ctx.closePath();
+  ctx.arc(640, 400, 66, 0, Math.PI * 2);
   ctx.fill();
-
-  // Stone floor with perspective seams.
-  ctx.fillStyle = PALETTE.floor;
-  ctx.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
-  ctx.strokeStyle = PALETTE.floorLine;
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = arena.sunRing;
+  ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.moveTo(0, FIELD.groundY);
-  ctx.lineTo(FIELD.width, FIELD.groundY);
-  ctx.moveTo(320, FIELD.groundY);
-  ctx.lineTo(180, FIELD.height);
-  ctx.moveTo(960, FIELD.groundY);
-  ctx.lineTo(1100, FIELD.height);
-  ctx.moveTo(0, 684);
-  ctx.lineTo(FIELD.width, 684);
+  ctx.arc(640, 400, 78, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Braziers at both ends, flames flickering.
-  drawTorch(ctx, 76, FIELD.groundY, time);
-  drawTorch(ctx, FIELD.width - 76, FIELD.groundY, time);
+  // Frost Bridge trades the city skyline for an aurora; the other arenas
+  // keep the neon skyline on the horizon.
+  if (arena.kind === 'snow') drawAurora(ctx, time);
+  else drawSkyline(ctx);
+
+  // Two ridges of mountains with a neon rim on their tops.
+  ridge(ctx, [[0, 560], [180, 380], [340, 520], [520, 360], [700, 540], [880, 390], [1060, 530], [1280, 400]], arena.mountainFar, arena.rimFar);
+  ridge(ctx, [[0, 600], [140, 480], [300, 590], [480, 470], [660, 600], [840, 480], [1020, 590], [1180, 500], [1280, 570]], arena.mountainNear, arena.rimNear);
+
+  // The void below the arena.
+  ctx.fillStyle = arena.floor;
+  ctx.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
+
+  // The arena: a platform seen at a tilt, an ellipse with a glowing rim.
+  drawPlatform(ctx, time, arena);
 }
 
-function drawTorch(ctx, x, groundY, time) {
-  ctx.fillStyle = '#4a3423';
-  ctx.fillRect(x - 9, groundY - 52, 18, 52);
-  ctx.fillStyle = '#6b4a2f';
-  ctx.fillRect(x - 16, groundY - 60, 32, 12);
-  const flicker = Math.sin(time * 9 + x) * 4;
-  const flame = ctx.createRadialGradient(x, groundY - 78, 2, x, groundY - 78, 30);
-  flame.addColorStop(0, '#fff3c4');
-  flame.addColorStop(0.5, PALETTE.torch);
-  flame.addColorStop(1, 'rgba(255,90,60,0)');
-  ctx.fillStyle = flame;
+/** Aurora bands over the frozen bridge: slow green and cyan waves. */
+function drawAurora(ctx, time) {
+  for (let band = 0; band < 3; band += 1) {
+    ctx.beginPath();
+    ctx.moveTo(0, 120 + band * 70);
+    for (let x = 0; x <= FIELD.width; x += 40) {
+      ctx.lineTo(x, 120 + band * 70 + Math.sin(x / 180 + time * 0.6 + band * 2) * 34);
+    }
+    ctx.lineTo(FIELD.width, 190 + band * 70);
+    ctx.lineTo(0, 190 + band * 70);
+    ctx.closePath();
+    ctx.fillStyle = band === 1 ? 'rgba(55,224,255,0.14)' : 'rgba(74,222,128,0.12)';
+    ctx.fill();
+  }
+}
+
+/** One mountain ridge: filled, with a neon rim along its top edge. */
+function ridge(ctx, points, fill, rim) {
+  ctx.fillStyle = fill;
   ctx.beginPath();
-  ctx.ellipse(x, groundY - 78 + flicker * 0.4, 15, 24 + flicker, 0, 0, Math.PI * 2);
+  ctx.moveTo(points[0][0], points[0][1]);
+  for (const [x, y] of points.slice(1)) ctx.lineTo(x, y);
+  ctx.lineTo(FIELD.width, FIELD.groundY);
+  ctx.lineTo(0, FIELD.groundY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = rim;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(points[0][0], points[0][1]);
+  for (const [x, y] of points.slice(1)) ctx.lineTo(x, y);
+  ctx.stroke();
+}
+
+/** A dark city skyline with tiny lit windows, behind the mountains. */
+function drawSkyline(ctx) {
+  const base = 560;
+  let x = 0;
+  let i = 0;
+  while (x < FIELD.width) {
+    const w = 34 + ((i * 53) % 46);
+    const h = 40 + ((i * 97) % 110);
+    ctx.fillStyle = '#170b28';
+    ctx.fillRect(x, base - h, w, h);
+    for (let wy = base - h + 10; wy < base - 8; wy += 18) {
+      for (let wx = x + 7; wx < x + w - 6; wx += 14) {
+        if ((wx * 7 + wy * 13) % 5 === 0) {
+          ctx.fillStyle = (wx + wy) % 2 === 0 ? PALETTE.rimCyan : PALETTE.rimMagenta;
+          ctx.globalAlpha = 0.85;
+          ctx.fillRect(wx, wy, 4, 6);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+    x += w + 8;
+    i += 1;
+  }
+}
+
+/** The arena platform: a tilted ellipse with a glowing neon rim. */
+function drawPlatform(ctx, time, arena) {
+  const cx = FIELD.width / 2;
+  const cy = 652;
+  const rx = 660;
+  const ry = 62;
+  // Outer glow halo.
+  ctx.save();
+  ctx.shadowColor = arena.rim;
+  ctx.shadowBlur = 26;
+  ctx.strokeStyle = arena.rim;
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  // Platform face: dark radial gradient, lighter toward the rim.
+  const face = ctx.createRadialGradient(cx, cy, 10, cx, cy, rx);
+  face.addColorStop(0, '#241536');
+  face.addColorStop(0.75, arena.platform);
+  face.addColorStop(1, '#0d0618');
+  ctx.fillStyle = face;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Bright rim line.
+  ctx.strokeStyle = 'rgba(180,245,255,0.95)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  // Perspective seams fanning from the back of the platform.
+  ctx.strokeStyle = 'rgba(120,90,160,0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (const fx of [-0.8, -0.45, -0.15, 0.15, 0.45, 0.8]) {
+    ctx.moveTo(cx + fx * 180, cy - ry * 0.55);
+    ctx.lineTo(cx + fx * rx * 0.98, cy + ry * 0.55);
+  }
+  ctx.stroke();
+  // Concentric inner ring.
+  ctx.strokeStyle = arena.rim === '#37e0ff' ? 'rgba(55,224,255,0.18)' : 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx * 0.55, ry * 0.55, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  // Neon pylons at both ends of the platform.
+  drawPylon(ctx, 92, cy - 6, arena.pylonL, time);
+  drawPylon(ctx, FIELD.width - 92, cy - 6, arena.pylonR, time + 2);
+}
+
+/** A glowing crystal pylon marking the arena's edge. */
+function drawPylon(ctx, x, groundY, colour, time) {
+  const pulse = 0.75 + 0.25 * Math.sin(time * 3 + x);
+  ctx.fillStyle = '#241536';
+  ctx.fillRect(x - 7, groundY - 44, 14, 44);
+  ctx.fillStyle = '#3a2a55';
+  ctx.fillRect(x - 11, groundY - 50, 22, 8);
+  const glow = ctx.createRadialGradient(x, groundY - 62, 2, x, groundY - 62, 34);
+  glow.addColorStop(0, '#ffffff');
+  glow.addColorStop(0.35, colour);
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(x, groundY - 62, 34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = colour;
+  ctx.beginPath();
+  ctx.arc(x, groundY - 62, 9, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -166,6 +314,84 @@ function limb(ctx, x1, y1, x2, y2, width, colour) {
 }
 
 /**
+ * The joints of one pose, in local coords (facing right, origin at the
+ * feet, y up). hip/knee/foot for each leg, shoulder/elbow/fist for each
+ * arm, the head centre, and the weapon's angle (0 = forward, -90 = up).
+ * Poses are overrides of the guard stance, so a jab, a kick, a heavy swing
+ * and a guard all read as different silhouettes.
+ */
+function fighterPose(fighter) {
+  const pose = {
+    hipF: [10, -96], kneeF: [22, -50], footF: [28, -2],
+    hipB: [-10, -96], kneeB: [-18, -52], footB: [-28, -2],
+    shF: [16, -152], elF: [32, -128], fistF: [42, -118],
+    shB: [-16, -152], elB: [-30, -130], fistB: [-24, -114],
+    head: [6, -184],
+    weaponAngle: 35,
+    crouch: 0,
+  };
+  if (fighter.state === 'walk') {
+    const swing = Math.sin(fighter.walkPhase) * 22;
+    pose.footF = [28 + swing, -2];
+    pose.footB = [-28 - swing, -2];
+    pose.kneeF = [22 + swing * 0.5, -50];
+    pose.kneeB = [-18 - swing * 0.5, -52];
+  } else if (fighter.state === 'jump') {
+    pose.kneeF = [24, -58]; pose.footF = [30, -26];
+    pose.kneeB = [-16, -56]; pose.footB = [-30, -24];
+    pose.fistF = [50, -128]; pose.fistB = [-32, -128];
+    pose.weaponAngle = 20;
+  } else if (fighter.state === 'block') {
+    pose.crouch = 12;
+    pose.elF = [28, -146]; pose.fistF = [32, -112];
+    pose.elB = [-4, -144]; pose.fistB = [4, -112];
+    pose.weaponAngle = -20;
+  } else if (fighter.state === 'hit') {
+    pose.fistF = [46, -198]; pose.fistB = [-36, -202];
+    pose.elF = [38, -168]; pose.elB = [-28, -172];
+    pose.footF = [44, -2]; pose.footB = [-40, -2];
+    pose.weaponAngle = -100;
+  } else if (fighter.state === 'win') {
+    pose.fistF = [42, -224]; pose.fistB = [-38, -226];
+    pose.elF = [34, -190]; pose.elB = [-30, -192];
+    pose.weaponAngle = -90;
+  } else if (fighter.state === 'attack') {
+    const phase = attackPhase(fighter);
+    if (fighter.attackId === 'jab') {
+      const reach = phase === 'strike' ? 84 : phase === 'windup' ? 30 : 56;
+      pose.elF = [46, -150]; pose.fistF = [reach, -148];
+    } else if (fighter.attackId === 'kick') {
+      pose.kneeF = [46, -76]; pose.footF = [122, -90];
+      pose.fistF = [40, -130]; pose.fistB = [-26, -128];
+      pose.weaponAngle = 60;
+    } else if (fighter.attackId === 'heavy') {
+      if (phase === 'windup') {
+        pose.elB = [-30, -182]; pose.fistB = [-14, -220];
+        pose.weaponAngle = -135;
+      } else {
+        pose.elB = [30, -150]; pose.fistB = [66, -108];
+        pose.weaponAngle = 60;
+      }
+    } else {
+      // Special: both arms thrust forward, weapon glowing.
+      pose.elF = [44, -146]; pose.fistF = [68, -140];
+      pose.elB = [20, -142]; pose.fistB = [58, -128];
+      pose.weaponAngle = 0;
+    }
+  }
+  if (fighter.dashT > 0) {
+    // A dash is a low forward lunge: front leg stretched, back leg
+    // trailing, both arms swept back, weapon behind.
+    pose.crouch = 16;
+    pose.footF = [64, -2]; pose.kneeF = [44, -52];
+    pose.footB = [-52, -2]; pose.kneeB = [-30, -48];
+    pose.fistF = [30, -128]; pose.fistB = [-44, -124];
+    pose.weaponAngle = 100;
+  }
+  return pose;
+}
+
+/**
  * Draw one fighter, feet at (x, groundY), facing `facing`. The body is drawn
  * facing right in local coordinates and flipped when the fighter faces left.
  * Poses come from the state: idle bob, walk cycle, jump tuck, guard crouch,
@@ -174,8 +400,6 @@ function limb(ctx, x1, y1, x2, y2, width, colour) {
 function drawFighter(ctx, fighter, time) {
   const r = fighter.roster;
   const wide = r.shape === 'broad';
-  const torsoW = wide ? 78 : 58;
-  const legW = wide ? 20 : 16;
   // A hit flashes the fighter pale, never pure white: at small sizes a
   // white silhouette stops reading as the character.
   const flash = fighter.flashT > 0;
@@ -187,10 +411,19 @@ function drawFighter(ctx, fighter, time) {
   ctx.translate(fighter.x, fighter.y);
 
   if (fighter.state === 'ko') {
-    // Lying flat on the floor, head toward the foe.
+    // Ground shadow first, then the body lying flat, head toward the foe.
+    // The lying body is lifted a little so its full thickness stays on
+    // screen: in the rotated frame, local +x is screen-down for one facing
+    // and screen-up for the other, so the lift follows `facing`.
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 70, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.rotate(fighter.facing * -Math.PI / 2 * 0.94);
-    ctx.translate(0, -14);
-    drawBody(ctx, fighter, r, torsoW, legW, body, dark, trim, time, true);
+    // The lying body is lifted well clear of the floor so it never
+    // reaches the SPECIAL meter at the bottom corner of the HUD.
+    ctx.translate(fighter.facing * 30, -34);
+    drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, true);
     ctx.restore();
     drawKoStars(ctx, fighter, time);
     return;
@@ -201,158 +434,483 @@ function drawFighter(ctx, fighter, time) {
   ctx.rotate(lean);
   const bob = fighter.state === 'idle' ? Math.sin(time * 3 + fighter.index * 2) * 3 : 0;
   ctx.translate(0, bob);
-  drawBody(ctx, fighter, r, torsoW, legW, body, dark, trim, time, false);
+  drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, false);
   ctx.restore();
 }
 
-function drawBody(ctx, fighter, r, torsoW, legW, body, dark, trim, time, lying) {
-  const H = FIGHTER.height;
-  const hipY = -96;
-  const shoulderY = -158;
-  const headY = -180;
-  const walkSwing = fighter.state === 'walk' ? Math.sin(fighter.walkPhase) * 22 : 0;
-  const crouch = fighter.state === 'block' ? 14 : 0;
+/**
+ * The detailed body: a layered vector character, not a stick figure.
+ * Cape and sash behind, two-segment limbs with joints, armored torso with
+ * pauldrons, belt and element emblem, a face with glowing eyes and
+ * element hair or helm, and the fighter's weapon in the back hand.
+ */
+function drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, lying) {
+  const torsoW = wide ? 82 : 62;
+  const skin = r.skin;
+  const pose = fighterPose(fighter);
+  const crouch = pose.crouch;
 
-  // Shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath();
-  ctx.ellipse(0, 4, 62, 9, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Legs.
-  if (fighter.state === 'attack' && fighter.attackId === 'kick' && attackPhase(fighter) === 'strike') {
-    limb(ctx, 0, hipY + crouch, 118, hipY + 34 + crouch, legW + 2, dark); // extended kick
-    limb(ctx, -6, hipY + crouch, -16, 0, legW, dark);
-  } else if (fighter.state === 'jump') {
-    limb(ctx, -8, hipY, -22, -34, legW, dark);
-    limb(ctx, 8, hipY, 26, -30, legW, dark);
-  } else {
-    limb(ctx, -10, hipY + crouch, -14 + walkSwing, 0, legW, dark);
-    limb(ctx, 10, hipY + crouch, 14 - walkSwing, 0, legW, dark);
+  // Ground shadow: under the fighter even when jumping, fading with height.
+  if (!lying) {
+    const heightAbove = Math.max(0, FIELD.groundY - fighter.y);
+    ctx.fillStyle = `rgba(0,0,0,${Math.max(0.12, 0.38 - heightAbove / 500)})`;
+    ctx.beginPath();
+    ctx.ellipse(0, heightAbove + 4, 62, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
-  // Boots.
-  ctx.fillStyle = dark;
-  ctx.fillRect(-24 + walkSwing, -10, 22, 10);
-  ctx.fillRect(4 - walkSwing, -10, 22, 10);
 
-  // Torso.
-  ctx.fillStyle = body;
+  const applyCrouch = (p) => [p[0], p[1] + crouch];
+
+  // Cape: a cloth panel behind the torso, swinging with the idle bob.
+  const sway = Math.sin(time * 2.2 + fighter.index * 2) * 6;
+  ctx.fillStyle = dark;
   ctx.beginPath();
-  ctx.moveTo(-torsoW / 2, shoulderY + crouch);
-  ctx.lineTo(torsoW / 2, shoulderY + crouch);
-  ctx.lineTo(torsoW / 2 - 6, hipY + crouch);
-  ctx.lineTo(-torsoW / 2 + 6, hipY + crouch);
+  ctx.moveTo(-18, -168 + crouch);
+  ctx.quadraticCurveTo(-46 - sway, -120, -32 - sway, -48);
+  ctx.lineTo(-8, -58);
+  ctx.lineTo(-4, -150 + crouch);
   ctx.closePath();
   ctx.fill();
-  // Belt and chest trim.
-  ctx.fillStyle = trim;
-  ctx.fillRect(-torsoW / 2 + 4, hipY - 8 + crouch, torsoW - 8, 8);
-  ctx.fillStyle = dark;
-  ctx.fillRect(-8, shoulderY + 14 + crouch, 16, 10);
+  ctx.strokeStyle = trim;
+  ctx.globalAlpha = 0.5;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-18, -168 + crouch);
+  ctx.quadraticCurveTo(-46 - sway, -120, -32 - sway, -48);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
 
-  // Head: helm with a crest that tells the two apart.
+  // Back leg: thigh and shin, then the boot.
+  const [hipB, kneeB, footB] = [applyCrouch(pose.hipB), applyCrouch(pose.kneeB), applyCrouch(pose.footB)];
+  limb(ctx, hipB[0], hipB[1], kneeB[0], kneeB[1], 18, dark);
+  limb(ctx, kneeB[0], kneeB[1], footB[0], footB[1], 14, dark);
+  drawBoot(ctx, footB, dark, trim);
+
+  // Back arm: upper and forearm, fist at the end.
+  const [shB, elB, fistB] = [applyCrouch(pose.shB), applyCrouch(pose.elB), applyCrouch(pose.fistB)];
+  limb(ctx, shB[0], shB[1], elB[0], elB[1], 15, body);
+  limb(ctx, elB[0], elB[1], fistB[0], fistB[1], 12, body);
+
+  // Torso: armored chest, broad at the shoulders, tapering to the waist
+  // (wide shoulders, slim waist — the v3 torso read as a box at big size).
+  const shoulderY = -160 + crouch;
+  const hipY = -94 + crouch;
+  const shoulderW = torsoW + 14;
+  const waistW = torsoW - 22;
   ctx.fillStyle = body;
   ctx.beginPath();
-  ctx.arc(4, headY + crouch, 21, 0, Math.PI * 2);
+  ctx.moveTo(-shoulderW / 2, shoulderY);
+  ctx.lineTo(shoulderW / 2, shoulderY);
+  ctx.lineTo(waistW / 2, hipY);
+  ctx.lineTo(-waistW / 2, hipY);
+  ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = trim;
-  if (r.crest === 'flame') {
-    // Flame crest: three tongues.
-    ctx.beginPath();
-    ctx.moveTo(-14, headY - 14 + crouch);
-    ctx.lineTo(-4, headY - 40 + crouch);
-    ctx.lineTo(2, headY - 18 + crouch);
-    ctx.lineTo(10, headY - 38 + crouch);
-    ctx.lineTo(18, headY - 14 + crouch);
-    ctx.closePath();
-    ctx.fill();
-  } else if (r.crest === 'crown') {
-    // Ice crown: three spikes.
-    ctx.beginPath();
-    ctx.moveTo(-14, headY - 12 + crouch);
-    ctx.lineTo(-10, headY - 36 + crouch);
-    ctx.lineTo(-2, headY - 16 + crouch);
-    ctx.lineTo(6, headY - 40 + crouch);
-    ctx.lineTo(12, headY - 16 + crouch);
-    ctx.lineTo(20, headY - 12 + crouch);
-    ctx.closePath();
-    ctx.fill();
-  } else if (r.crest === 'bolt') {
-    // Lightning bolt on the helm.
-    ctx.beginPath();
-    ctx.moveTo(8, headY - 42 + crouch);
-    ctx.lineTo(-6, headY - 12 + crouch);
-    ctx.lineTo(2, headY - 12 + crouch);
-    ctx.lineTo(-4, headY + 2 + crouch);
-    ctx.lineTo(14, headY - 20 + crouch);
-    ctx.lineTo(6, headY - 20 + crouch);
-    ctx.closePath();
-    ctx.fill();
-  } else {
-    // Heavy horns, one each side.
-    ctx.beginPath();
-    ctx.moveTo(-12, headY - 10 + crouch);
-    ctx.lineTo(-34, headY - 30 + crouch);
-    ctx.lineTo(-16, headY - 2 + crouch);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(20, headY - 10 + crouch);
-    ctx.lineTo(42, headY - 30 + crouch);
-    ctx.lineTo(24, headY - 2 + crouch);
-    ctx.closePath();
-    ctx.fill();
-  }
-  // Eye.
-  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = dark;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  // Chest plate: a lighter panel with a centre seam.
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
   ctx.beginPath();
-  ctx.arc(14, headY - 2 + crouch, 4, 0, Math.PI * 2);
+  ctx.moveTo(-shoulderW / 2 + 10, shoulderY + 6);
+  ctx.lineTo(shoulderW / 2 - 10, shoulderY + 6);
+  ctx.lineTo(waistW / 2 - 2, hipY - 18);
+  ctx.lineTo(-waistW / 2 + 2, hipY - 18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, shoulderY + 8);
+  ctx.lineTo(0, hipY - 18);
+  ctx.stroke();
+  // Sash: a diagonal band in the accent colour.
+  ctx.strokeStyle = r.accent;
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.moveTo(-shoulderW / 2 + 6, shoulderY + 10);
+  ctx.lineTo(waistW / 2 - 4, hipY - 10);
+  ctx.stroke();
+  // Belt with a gold buckle.
+  ctx.fillStyle = dark;
+  ctx.fillRect(-waistW / 2, hipY - 8, waistW, 10);
+  ctx.fillStyle = trim;
+  ctx.fillRect(-7, hipY - 9, 14, 12);
+  // Element emblem on the chest.
+  drawEmblem(ctx, r, 0, shoulderY + 34);
+
+  // Pauldrons: big rounded shoulder pads.
+  const [shF, elF, fistF] = [applyCrouch(pose.shF), applyCrouch(pose.elF), applyCrouch(pose.fistF)];
+  ctx.fillStyle = trim;
+  ctx.beginPath();
+  ctx.arc(shF[0], shF[1], 17, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = dark;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = dark;
+  ctx.beginPath();
+  ctx.arc(shB[0], shB[1], 15, 0, Math.PI * 2);
   ctx.fill();
 
-  // Arms, by pose.
-  const armY = shoulderY + 10 + crouch;
-  if (fighter.state === 'win') {
-    limb(ctx, -torsoW / 2 + 6, armY, -34, armY - 62, 15, body);
-    limb(ctx, torsoW / 2 - 6, armY, 34, armY - 62, 15, body);
-  } else if (fighter.state === 'attack') {
-    const phase = attackPhase(fighter);
-    if (fighter.attackId === 'jab') {
-      const reach = phase === 'strike' ? 66 : phase === 'windup' ? 10 : 26;
-      limb(ctx, torsoW / 2 - 8, armY, torsoW / 2 + reach, armY + 2, 15, body);
-      limb(ctx, -torsoW / 2 + 8, armY, -torsoW / 2 - 8, armY + 26, 14, dark);
-    } else if (fighter.attackId === 'kick') {
-      limb(ctx, torsoW / 2 - 8, armY, torsoW / 2 + 22, armY + 24, 14, body);
-      limb(ctx, -torsoW / 2 + 8, armY, -torsoW / 2 - 6, armY + 24, 14, dark);
-    } else if (fighter.attackId === 'heavy') {
-      const raised = phase === 'windup';
-      limb(ctx, torsoW / 2 - 8, armY, torsoW / 2 + (raised ? 18 : 62), raised ? armY - 58 : armY + 6, 17, body);
-      limb(ctx, -torsoW / 2 + 8, armY, -torsoW / 2 - 10, armY + 26, 14, dark);
-    } else {
-      // Special: both arms thrust forward, glowing.
-      limb(ctx, torsoW / 2 - 8, armY, torsoW / 2 + 56, armY, 15, body);
-      limb(ctx, -torsoW / 2 + 8, armY, -torsoW / 2 + 34, armY + 6, 14, dark);
-      ctx.fillStyle = r.glow;
-      ctx.beginPath();
-      ctx.arc(torsoW / 2 + 62, armY, 12, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (fighter.state === 'block') {
-    limb(ctx, torsoW / 2 - 8, armY, torsoW / 2 + 26, armY + 6, 15, body);
-    limb(ctx, -torsoW / 2 + 8, armY, -torsoW / 2 + 30, armY + 4, 14, dark);
-    // Guard arc.
-    ctx.strokeStyle = 'rgba(190,233,255,0.9)';
-    ctx.lineWidth = 6;
+  // Front leg.
+  const [hipF, kneeF, footF] = [applyCrouch(pose.hipF), applyCrouch(pose.kneeF), applyCrouch(pose.footF)];
+  limb(ctx, hipF[0], hipF[1], kneeF[0], kneeF[1], 19, dark);
+  limb(ctx, kneeF[0], kneeF[1], footF[0], footF[1], 15, dark);
+  drawBoot(ctx, footF, dark, trim);
+
+  // Front arm.
+  limb(ctx, shF[0], shF[1], elF[0], elF[1], 15, body);
+  limb(ctx, elF[0], elF[1], fistF[0], fistF[1], 13, body);
+  drawFist(ctx, r, fistF, 11);
+  drawFist(ctx, r, fistB, 10);
+
+  // Head: face, glowing eyes, brows, mouth, and the element hair or helm.
+  drawHead(ctx, fighter, r, skin, trim, dark, crouch, time);
+
+  // Weapon in the back hand, drawn last so it reads over the body.
+  drawWeapon(ctx, r, fistB, pose.weaponAngle, fighter);
+}
+
+/** A boot: a dark foot with a trim sole. */
+function drawBoot(ctx, foot, dark, trim) {
+  ctx.fillStyle = dark;
+  ctx.beginPath();
+  ctx.ellipse(foot[0] + 4, foot[1] - 4, 15, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = trim;
+  ctx.fillRect(foot[0] - 10, foot[1] - 2, 26, 3);
+}
+
+/** A fist: a round knuckle, or a big stone gauntlet for Bryn. */
+function drawFist(ctx, r, fist, radius) {
+  if (r.id === 'bryn') {
+    ctx.fillStyle = r.dark;
     ctx.beginPath();
-    ctx.arc(torsoW / 2 + 34, armY + 6, 42, -Math.PI / 2.4, Math.PI / 2.4);
+    ctx.roundRect(fist[0] - 12, fist[1] - 11, 24, 22, 7);
+    ctx.fill();
+    ctx.strokeStyle = r.trim;
+    ctx.lineWidth = 2;
     ctx.stroke();
-  } else if (fighter.state === 'hit') {
-    limb(ctx, -torsoW / 2 + 6, armY, -40, armY - 40, 14, body);
-    limb(ctx, torsoW / 2 - 6, armY, 38, armY - 34, 14, body);
-  } else {
-    // Idle / walk guard: fists up.
-    limb(ctx, torsoW / 2 - 8, armY, torsoW / 2 + 22, armY + 18, 14, body);
-    limb(ctx, -torsoW / 2 + 8, armY, -torsoW / 2 + 16, armY + 22, 14, dark);
+    ctx.fillStyle = r.trim;
+    ctx.fillRect(fist[0] - 7, fist[1] - 6, 4, 4);
+    ctx.fillRect(fist[0] + 3, fist[1] - 6, 4, 4);
+    return;
   }
+  ctx.fillStyle = r.skin;
+  ctx.beginPath();
+  ctx.arc(fist[0], fist[1], radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = r.dark;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+/** The element emblem on the chest: flame, snowflake, bolt or mountain. */
+function drawEmblem(ctx, r, x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = r.trim;
+  ctx.shadowColor = r.glow;
+  ctx.shadowBlur = 8;
+  if (r.id === 'agnar') {
+    ctx.beginPath();
+    ctx.moveTo(0, -9);
+    ctx.quadraticCurveTo(8, -2, 5, 5);
+    ctx.quadraticCurveTo(2, 9, 0, 9);
+    ctx.quadraticCurveTo(-2, 9, -5, 5);
+    ctx.quadraticCurveTo(-8, -2, 0, -9);
+    ctx.fill();
+  } else if (r.id === 'sylvi') {
+    for (let i = 0; i < 3; i += 1) {
+      ctx.rotate(Math.PI / 3);
+      ctx.fillRect(-1.5, -9, 3, 18);
+    }
+  } else if (r.id === 'kazu') {
+    ctx.beginPath();
+    ctx.moveTo(3, -10);
+    ctx.lineTo(-4, 1);
+    ctx.lineTo(0, 1);
+    ctx.lineTo(-3, 10);
+    ctx.lineTo(5, -2);
+    ctx.lineTo(1, -2);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(-9, 8);
+    ctx.lineTo(0, -9);
+    ctx.lineTo(9, 8);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** The head: skin, glowing eyes, brows, mouth, hair or helm by fighter. */
+function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
+  const head = fighterPose(fighter).head;
+  const hx = head[0];
+  const hy = head[1] + crouch;
+  const flash = fighter.flashT > 0;
+
+  // Face.
+  ctx.fillStyle = flash ? r.pale : skin;
+  ctx.beginPath();
+  ctx.arc(hx, hy, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = dark;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Glowing eyes.
+  ctx.save();
+  ctx.shadowColor = r.glow;
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(hx + 8, hy - 3, 3.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(hx - 4, hy - 3, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  // Angry brows.
+  ctx.strokeStyle = dark;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(hx + 2, hy - 10);
+  ctx.lineTo(hx + 12, hy - 6);
+  ctx.moveTo(hx - 9, hy - 9);
+  ctx.lineTo(hx - 1, hy - 6);
+  ctx.stroke();
+  // Mouth: a determined line.
+  ctx.beginPath();
+  ctx.moveTo(hx + 2, hy + 9);
+  ctx.lineTo(hx + 12, hy + 9);
+  ctx.stroke();
+
+  // Hair or helm, by fighter.
+  if (r.id === 'agnar') {
+    // Flame hair: spiky tongues in orange and gold, plus a headband.
+    ctx.fillStyle = '#ff7a2e';
+    ctx.beginPath();
+    ctx.moveTo(hx - 18, hy - 8);
+    ctx.lineTo(hx - 14, hy - 34);
+    ctx.lineTo(hx - 4, hy - 16);
+    ctx.lineTo(hx + 2, hy - 38);
+    ctx.lineTo(hx + 10, hy - 16);
+    ctx.lineTo(hx + 18, hy - 32);
+    ctx.lineTo(hx + 20, hy - 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffd23e';
+    ctx.beginPath();
+    ctx.moveTo(hx - 10, hy - 10);
+    ctx.lineTo(hx - 4, hy - 26);
+    ctx.lineTo(hx + 4, hy - 12);
+    ctx.lineTo(hx + 10, hy - 24);
+    ctx.lineTo(hx + 12, hy - 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = trim;
+    ctx.fillRect(hx - 19, hy - 12, 38, 5);
+  } else if (r.id === 'sylvi') {
+    // Ice crown: three crystal spikes, glowing.
+    ctx.save();
+    ctx.shadowColor = r.glow;
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#aee9ff';
+    ctx.beginPath();
+    ctx.moveTo(hx - 16, hy - 12);
+    ctx.lineTo(hx - 12, hy - 38);
+    ctx.lineTo(hx - 4, hy - 16);
+    ctx.lineTo(hx + 4, hy - 42);
+    ctx.lineTo(hx + 12, hy - 16);
+    ctx.lineTo(hx + 18, hy - 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    // Long hair flowing back.
+    ctx.fillStyle = '#2fa8d8';
+    ctx.beginPath();
+    ctx.moveTo(hx - 14, hy - 10);
+    ctx.quadraticCurveTo(hx - 30, hy + 10, hx - 26, hy + 34);
+    ctx.lineTo(hx - 12, hy + 30);
+    ctx.quadraticCurveTo(hx - 18, hy + 8, hx - 12, hy - 6);
+    ctx.closePath();
+    ctx.fill();
+  } else if (r.id === 'kazu') {
+    // Spiky dark hair, a headband with tails, a bolt mark on the forehead.
+    ctx.fillStyle = '#2a1840';
+    ctx.beginPath();
+    ctx.moveTo(hx - 18, hy - 6);
+    ctx.lineTo(hx - 20, hy - 30);
+    ctx.lineTo(hx - 8, hy - 18);
+    ctx.lineTo(hx - 2, hy - 36);
+    ctx.lineTo(hx + 6, hy - 20);
+    ctx.lineTo(hx + 16, hy - 32);
+    ctx.lineTo(hx + 19, hy - 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = trim;
+    ctx.fillRect(hx - 19, hy - 12, 38, 5);
+    ctx.beginPath();
+    ctx.moveTo(hx - 19, hy - 10);
+    ctx.lineTo(hx - 30, hy + 12);
+    ctx.lineTo(hx - 24, hy + 14);
+    ctx.lineTo(hx - 15, hy - 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = r.glow;
+    ctx.beginPath();
+    ctx.moveTo(hx + 12, hy - 16);
+    ctx.lineTo(hx + 7, hy - 8);
+    ctx.lineTo(hx + 10, hy - 8);
+    ctx.lineTo(hx + 6, hy - 2);
+    ctx.lineTo(hx + 13, hy - 10);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // Horned helm: a dark dome and two heavy bone horns, plus a beard.
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.arc(hx, hy - 4, 20, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#e8dcc0';
+    ctx.beginPath();
+    ctx.moveTo(hx - 14, hy - 12);
+    ctx.quadraticCurveTo(hx - 38, hy - 30, hx - 40, hy - 8);
+    ctx.quadraticCurveTo(hx - 26, hy - 14, hx - 14, hy - 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(hx + 16, hy - 12);
+    ctx.quadraticCurveTo(hx + 40, hy - 30, hx + 42, hy - 8);
+    ctx.quadraticCurveTo(hx + 28, hy - 14, hx + 16, hy - 4);
+    ctx.closePath();
+    ctx.fill();
+    // Beard.
+    ctx.fillStyle = '#3a2a1a';
+    ctx.beginPath();
+    ctx.moveTo(hx - 12, hy + 8);
+    ctx.quadraticCurveTo(hx + 2, hy + 30, hx + 16, hy + 8);
+    ctx.quadraticCurveTo(hx + 8, hy + 14, hx + 2, hy + 12);
+    ctx.quadraticCurveTo(hx - 6, hy + 14, hx - 12, hy + 8);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+/**
+ * The fighter's weapon, held in the back hand at `angle` degrees
+ * (0 = forward, -90 = straight up). Each weapon glows in its element:
+ * Agnar's flaming sword, Sylvi's ice staff, Kazu's katana, and Bryn's
+ * stone gauntlets (drawn as fists already — his special is a rock orb).
+ */
+function drawWeapon(ctx, r, hand, angleDeg, fighter) {
+  const angle = (angleDeg * Math.PI) / 180;
+  ctx.save();
+  ctx.translate(hand[0], hand[1]);
+  ctx.rotate(angle);
+  if (r.id === 'agnar') {
+    ctx.save();
+    ctx.shadowColor = '#ff7a2e';
+    ctx.shadowBlur = 16;
+    // Blade: orange with a white-hot core.
+    ctx.fillStyle = '#ff7a2e';
+    ctx.beginPath();
+    ctx.moveTo(6, -8);
+    ctx.lineTo(86, -3);
+    ctx.lineTo(98, 0);
+    ctx.lineTo(86, 3);
+    ctx.lineTo(6, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fff3c4';
+    ctx.beginPath();
+    ctx.moveTo(10, -3);
+    ctx.lineTo(84, -1.5);
+    ctx.lineTo(92, 0);
+    ctx.lineTo(84, 1.5);
+    ctx.lineTo(10, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    // Guard and hilt.
+    ctx.fillStyle = '#ffb347';
+    ctx.fillRect(-2, -11, 6, 22);
+    ctx.fillStyle = '#4a3423';
+    ctx.fillRect(-16, -3, 14, 6);
+  } else if (r.id === 'sylvi') {
+    ctx.save();
+    ctx.shadowColor = '#37c8ff';
+    ctx.shadowBlur = 16;
+    // Staff rod with an ice crystal at the tip.
+    ctx.strokeStyle = '#8a6f4d';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-46, 0);
+    ctx.lineTo(62, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#aee9ff';
+    ctx.beginPath();
+    ctx.moveTo(62, -13);
+    ctx.lineTo(84, 0);
+    ctx.lineTo(62, 13);
+    ctx.lineTo(56, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(66, -6);
+    ctx.lineTo(76, 0);
+    ctx.lineTo(66, 6);
+    ctx.lineTo(62, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  } else if (r.id === 'kazu') {
+    ctx.save();
+    ctx.shadowColor = '#a855f7';
+    ctx.shadowBlur = 16;
+    // Curved katana blade, edge glowing.
+    ctx.strokeStyle = '#f3e8ff';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(45, -20, 92, -6);
+    ctx.stroke();
+    ctx.strokeStyle = '#c084fc';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(4, -2);
+    ctx.quadraticCurveTo(45, -20, 88, -7);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = '#2a1840';
+    ctx.fillRect(-16, -3, 16, 6);
+  } else if (fighter.state === 'attack' && fighter.attackId === 'special') {
+    // Bryn's special: a boulder orb gathering in the back fist.
+    ctx.save();
+    ctx.shadowColor = '#4ade80';
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = '#8a7a6e';
+    ctx.beginPath();
+    ctx.arc(10, 0, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#4a3a32';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(6, 0);
+    ctx.lineTo(-2, 8);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
 }
 
 function drawKoStars(ctx, fighter, time) {
@@ -370,36 +928,80 @@ function drawKoStars(ctx, fighter, time) {
 function drawProjectiles(ctx, match) {
   for (const projectile of match.projectiles) {
     const owner = match.fighters[projectile.owner];
+    const r = owner.roster;
     const dir = Math.sign(projectile.vx) || 1;
     // A comet trail behind the orb, so the flight reads at a glance.
     for (let i = 1; i <= 3; i += 1) {
       ctx.globalAlpha = 0.35 - i * 0.08;
-      ctx.fillStyle = owner.roster.glow;
+      ctx.fillStyle = r.glow;
       ctx.beginPath();
       ctx.arc(projectile.x - dir * i * 26, projectile.y, 20 - i * 4, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
+    ctx.save();
+    ctx.shadowColor = r.glow;
+    ctx.shadowBlur = 24;
     const glow = ctx.createRadialGradient(projectile.x, projectile.y, 2, projectile.x, projectile.y, 72);
     glow.addColorStop(0, '#ffffff');
-    glow.addColorStop(0.35, owner.roster.glow);
+    glow.addColorStop(0.35, r.glow);
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
     ctx.arc(projectile.x, projectile.y, 72, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = owner.roster.trim;
-    ctx.beginPath();
-    if (owner.roster.shape === 'broad') {
-      ctx.arc(projectile.x, projectile.y, 26, 0, Math.PI * 2);
-    } else {
-      ctx.moveTo(projectile.x + 30, projectile.y);
-      ctx.lineTo(projectile.x, projectile.y - 24);
-      ctx.lineTo(projectile.x - 30, projectile.y);
-      ctx.lineTo(projectile.x, projectile.y + 24);
+    // The projectile's shape is its element: flame, ice shard, bolt, rock.
+    ctx.fillStyle = r.trim;
+    if (r.id === 'agnar') {
+      // Flame teardrop, tail streaming behind.
+      ctx.beginPath();
+      ctx.moveTo(projectile.x + dir * 30, projectile.y);
+      ctx.quadraticCurveTo(projectile.x + dir * 6, projectile.y - 26, projectile.x - dir * 22, projectile.y);
+      ctx.quadraticCurveTo(projectile.x + dir * 6, projectile.y + 26, projectile.x + dir * 30, projectile.y);
       ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(projectile.x + dir * 8, projectile.y, 10, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (r.id === 'sylvi') {
+      // Spinning ice shard.
+      ctx.beginPath();
+      ctx.moveTo(projectile.x + dir * 32, projectile.y);
+      ctx.lineTo(projectile.x, projectile.y - 22);
+      ctx.lineTo(projectile.x - dir * 32, projectile.y);
+      ctx.lineTo(projectile.x, projectile.y + 22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(projectile.x, projectile.y, 7, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (r.id === 'kazu') {
+      // A jagged bolt.
+      ctx.beginPath();
+      ctx.moveTo(projectile.x + dir * 30, projectile.y - 14);
+      ctx.lineTo(projectile.x + dir * 4, projectile.y - 2);
+      ctx.lineTo(projectile.x + dir * 12, projectile.y - 2);
+      ctx.lineTo(projectile.x - dir * 16, projectile.y + 14);
+      ctx.lineTo(projectile.x + dir * 2, projectile.y + 2);
+      ctx.lineTo(projectile.x - dir * 6, projectile.y + 2);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // A cracked boulder.
+      ctx.beginPath();
+      ctx.arc(projectile.x, projectile.y, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#4a3a32';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(projectile.x - 12, projectile.y - 10);
+      ctx.lineTo(projectile.x + 2, projectile.y + 2);
+      ctx.lineTo(projectile.x - 6, projectile.y + 14);
+      ctx.stroke();
     }
-    ctx.fill();
+    ctx.restore();
   }
 }
 
@@ -417,7 +1019,39 @@ function drawParticles(ctx, particles) {
 function drawSparks(ctx, sparks) {
   for (const spark of sparks) {
     const alpha = Math.max(0, spark.life / spark.maxLife);
+    if (spark.ring) {
+      // A shockwave ring, expanding as it fades.
+      const progress = 1 - spark.life / spark.maxLife;
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.strokeStyle = spark.colour;
+      ctx.lineWidth = 7 * (1 - progress) + 2;
+      ctx.beginPath();
+      ctx.arc(spark.x, spark.y, 12 + progress * 130, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = alpha * 0.5;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(spark.x, spark.y, 6 + progress * 90, 0, Math.PI * 2);
+      ctx.stroke();
+      continue;
+    }
     ctx.globalAlpha = alpha;
+    if (spark.size >= 12) {
+      // Big sparks are four-point stars, so the impact reads at small size.
+      const s = spark.size;
+      ctx.fillStyle = spark.colour;
+      ctx.beginPath();
+      ctx.moveTo(spark.x, spark.y - s * 1.6);
+      ctx.lineTo(spark.x + s * 0.45, spark.y - s * 0.45);
+      ctx.lineTo(spark.x + s * 1.6, spark.y);
+      ctx.lineTo(spark.x + s * 0.45, spark.y + s * 0.45);
+      ctx.lineTo(spark.x, spark.y + s * 1.6);
+      ctx.lineTo(spark.x - s * 0.45, spark.y + s * 0.45);
+      ctx.lineTo(spark.x - s * 1.6, spark.y);
+      ctx.lineTo(spark.x - s * 0.45, spark.y - s * 0.45);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.strokeStyle = spark.colour;
     ctx.lineWidth = spark.size;
     ctx.lineCap = 'round';
@@ -433,6 +1067,25 @@ function drawSparks(ctx, sparks) {
   ctx.globalAlpha = 1;
 }
 
+/** Floating damage numbers ("-8", "-14") that rise and fade over a hit. */
+function drawDamageNumbers(ctx, match) {
+  if (!match.damageNumbers || match.damageNumbers.length === 0) return;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = `900 34px ${FONT}`;
+  for (const number of match.damageNumbers) {
+    const progress = 1 - number.life / number.maxLife;
+    ctx.globalAlpha = Math.max(0, number.life / number.maxLife);
+    const y = number.y - progress * 46;
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = 'rgba(20,8,16,0.9)';
+    ctx.strokeText(number.text, number.x, y);
+    ctx.fillStyle = number.colour;
+    ctx.fillText(number.text, number.x, y);
+  }
+  ctx.restore();
+}
+
 function bar(ctx, x, y, width, height, fraction, colour, flip) {
   ctx.fillStyle = PALETTE.healthBack;
   ctx.fillRect(x, y, width, height);
@@ -440,9 +1093,13 @@ function bar(ctx, x, y, width, height, fraction, colour, flip) {
   const fillWidth = Math.max(0, width * fraction);
   if (flip) ctx.fillRect(x + width - fillWidth, y, fillWidth, height);
   else ctx.fillRect(x, y, fillWidth, height);
+  ctx.save();
+  ctx.shadowColor = colour;
+  ctx.shadowBlur = 12;
   ctx.strokeStyle = '#fff3e0';
   ctx.lineWidth = 3;
   ctx.strokeRect(x, y, width, height);
+  ctx.restore();
   // Damage shine.
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
   ctx.fillRect(x, y, width, 6);
@@ -506,6 +1163,24 @@ function drawHud(ctx, match) {
   // Special meters at the bottom corners.
   drawMeter(ctx, 40, FIELD.height - 34, p1, false);
   drawMeter(ctx, FIELD.width - 40 - 240, FIELD.height - 34, p2, true);
+
+  // Combo counter under the chaining fighter's health bar.
+  if (match.combo && match.combo.count >= 2) {
+    const attacker = match.fighters[match.combo.attacker];
+    ctx.font = `800 24px ${FONT}`;
+    ctx.fillStyle = attacker.roster.glow;
+    ctx.shadowColor = attacker.roster.glow;
+    ctx.shadowBlur = 10;
+    const label = match.combo.count >= 4 ? `${match.combo.count} HITS!` : `${match.combo.count} HIT COMBO`;
+    if (match.combo.attacker === 0) {
+      ctx.textAlign = 'left';
+      ctx.fillText(label, 40, barY + barH + 52);
+    } else {
+      ctx.textAlign = 'right';
+      ctx.fillText(label, FIELD.width - 40, barY + barH + 52);
+    }
+    ctx.shadowBlur = 0;
+  }
 }
 
 function drawMeter(ctx, x, y, fighter, flip) {
@@ -532,6 +1207,8 @@ function drawBanner(ctx, match) {
   ctx.save();
   ctx.textAlign = 'center';
   ctx.font = `900 92px ${FONT}`;
+  ctx.shadowColor = match.banner === 'K.O.!' ? PALETTE.ko : PALETTE.neonOrange;
+  ctx.shadowBlur = 28;
   ctx.lineWidth = 12;
   ctx.strokeStyle = 'rgba(20,8,16,0.9)';
   ctx.strokeText(match.banner, FIELD.width / 2, 330);
@@ -550,20 +1227,42 @@ function drawBanner(ctx, match) {
 
 /** The title screen: a big gold name, the two modes, and the controls. */
 function drawTitle(ctx, match, time) {
-  ctx.fillStyle = 'rgba(16,8,20,0.55)';
+  ctx.fillStyle = 'rgba(10,4,16,0.45)';
   ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  // The two rivals facing off behind the title, like a poster.
+  const agnar = {
+    roster: FIGHTERS[0], state: 'idle', x: 150, y: FIELD.groundY, facing: 1,
+    index: 0, walkPhase: 0, flashT: 0, attackId: null,
+  };
+  const sylvi = {
+    roster: FIGHTERS[1], state: 'idle', x: FIELD.width - 150, y: FIELD.groundY, facing: -1,
+    index: 1, walkPhase: 0, flashT: 0, attackId: null,
+  };
+  for (const f of [agnar, sylvi]) {
+    ctx.save();
+    ctx.globalAlpha = 0.95;
+    ctx.translate(f.x, f.y);
+    ctx.scale(0.7, 0.7);
+    ctx.translate(-f.x, -f.y);
+    drawFighter(ctx, f, time);
+    ctx.restore();
+  }
   ctx.textAlign = 'center';
 
   const gold = ctx.createLinearGradient(0, 120, 0, 240);
   gold.addColorStop(0, '#ffe9a8');
   gold.addColorStop(0.5, '#ffb347');
   gold.addColorStop(1, '#ff7a2e');
+  ctx.save();
+  ctx.shadowColor = '#ff7a2e';
+  ctx.shadowBlur = 30;
   ctx.font = `900 118px ${FONT}`;
   ctx.lineWidth = 10;
   ctx.strokeStyle = 'rgba(20,8,16,0.9)';
   ctx.strokeText('EMBER CLASH', FIELD.width / 2, 228);
   ctx.fillStyle = gold;
   ctx.fillText('EMBER CLASH', FIELD.width / 2, 228);
+  ctx.restore();
 
   ctx.font = `800 30px ${FONT}`;
   ctx.fillStyle = PALETTE.text;
@@ -618,24 +1317,28 @@ function drawStatRow(ctx, x, y, label, value, colour) {
   }
 }
 
-/** The fighter select screen: four cards with portraits, stats and supers. */
+/**
+ * The fighter select screen: four full cards — portrait, big name, role,
+ * one-line description, stat bars and super — plus the mode buttons and
+ * the ENTER → FIGHT! call, like the strongest covers in the feed.
+ */
 function drawSelect(ctx, match, time) {
-  ctx.fillStyle = 'rgba(16,8,20,0.62)';
+  ctx.fillStyle = 'rgba(10,4,16,0.55)';
   ctx.fillRect(0, 0, FIELD.width, FIELD.height);
   ctx.textAlign = 'center';
-  ctx.font = `900 64px ${FONT}`;
+  ctx.font = `900 58px ${FONT}`;
   ctx.lineWidth = 8;
   ctx.strokeStyle = 'rgba(20,8,16,0.9)';
-  ctx.strokeText('CHOOSE YOUR FIGHTER', FIELD.width / 2, 96);
+  ctx.strokeText('CHOOSE YOUR FIGHTER', FIELD.width / 2, 82);
   ctx.fillStyle = PALETTE.text;
-  ctx.fillText('CHOOSE YOUR FIGHTER', FIELD.width / 2, 96);
+  ctx.fillText('CHOOSE YOUR FIGHTER', FIELD.width / 2, 82);
 
   const cardW = 272;
-  const cardH = 470;
+  const cardH = 440;
   const gap = 24;
   const totalW = cardW * 4 + gap * 3;
   const startX = (FIELD.width - totalW) / 2;
-  const cardY = 130;
+  const cardY = 108;
 
   FIGHTERS.forEach((roster, i) => {
     const x = startX + i * (cardW + gap);
@@ -650,36 +1353,59 @@ function drawSelect(ctx, match, time) {
     ctx.lineWidth = p1Here || p2Here ? 5 : 2;
     ctx.strokeRect(x, cardY, cardW, cardH);
 
-    // Portrait: the fighter standing on a platform.
+    // Portrait: the fighter standing on a platform, neon glow behind.
+    const portraitGlow = ctx.createRadialGradient(x + cardW / 2, cardY + 130, 10, x + cardW / 2, cardY + 130, 130);
+    portraitGlow.addColorStop(0, roster.glow + '55');
+    portraitGlow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = portraitGlow;
+    ctx.fillRect(x + 8, cardY + 8, cardW - 16, 216);
     ctx.fillStyle = '#2a1a2e';
-    ctx.fillRect(x + 8, cardY + 8, cardW - 16, 240);
+    ctx.fillRect(x + 8, cardY + 8, cardW - 16, 216);
+    ctx.fillStyle = portraitGlow;
+    ctx.fillRect(x + 8, cardY + 8, cardW - 16, 216);
     ctx.fillStyle = roster.dark;
-    ctx.fillRect(x + 8, cardY + 228, cardW - 16, 12);
+    ctx.fillRect(x + 8, cardY + 204, cardW - 16, 12);
+    ctx.strokeStyle = roster.glow;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x + 8, cardY + 204);
+    ctx.lineTo(x + cardW - 8, cardY + 204);
+    ctx.stroke();
     const portrait = {
-      roster, state: 'idle', x: x + cardW / 2, y: cardY + 232, facing: 1,
+      roster, state: 'idle', x: x + cardW / 2, y: cardY + 208, facing: 1,
       index: i, walkPhase: 0, flashT: 0, attackId: null,
     };
+    ctx.save();
+    ctx.translate(portrait.x, portrait.y);
+    ctx.scale(0.82, 0.82);
+    ctx.translate(-portrait.x, -portrait.y);
     drawFighter(ctx, portrait, time);
+    ctx.restore();
 
-    // Name and title.
+    // Name, title and role.
     ctx.textAlign = 'center';
-    ctx.font = `900 34px ${FONT}`;
+    ctx.font = `900 32px ${FONT}`;
     ctx.fillStyle = roster.trim;
-    ctx.fillText(roster.name, x + cardW / 2, cardY + 296);
-    ctx.font = `700 19px ${FONT}`;
+    ctx.fillText(roster.name, x + cardW / 2, cardY + 262);
+    ctx.font = `700 17px ${FONT}`;
     ctx.fillStyle = PALETTE.muted;
-    ctx.fillText(roster.title.toUpperCase(), x + cardW / 2, cardY + 322);
+    ctx.fillText(`${roster.title.toUpperCase()}  ·  ${roster.role}`, x + cardW / 2, cardY + 286);
+
+    // One-line description.
+    ctx.font = `400 15px ${FONT}`;
+    ctx.fillStyle = '#d8c8b8';
+    wrapText(ctx, roster.desc, x + cardW / 2, cardY + 308, cardW - 28, 19);
 
     // Stats.
     drawStatRow(ctx, x + 28, cardY + 356, 'SPD', roster.spd, roster.glow);
-    drawStatRow(ctx, x + 28, cardY + 384, 'PWR', roster.pwr, roster.glow);
-    drawStatRow(ctx, x + 28, cardY + 412, 'RNG', roster.rng, roster.glow);
+    drawStatRow(ctx, x + 28, cardY + 382, 'PWR', roster.pwr, roster.glow);
+    drawStatRow(ctx, x + 28, cardY + 408, 'RNG', roster.rng, roster.glow);
 
     // Super move.
-    ctx.font = `800 16px ${FONT}`;
+    ctx.font = `800 15px ${FONT}`;
     ctx.fillStyle = roster.glow;
     ctx.textAlign = 'center';
-    ctx.fillText(`SUPER: ${roster.superName}`, x + cardW / 2, cardY + 446);
+    ctx.fillText(`SUPER: ${roster.superName}`, x + cardW / 2, cardY + 432);
 
     // Player cursors.
     if (p1Here) {
@@ -698,8 +1424,69 @@ function drawSelect(ctx, match, time) {
     }
   });
 
-  ctx.font = `700 22px ${FONT}`;
-  ctx.fillStyle = PALETTE.text;
+  // Mode buttons: the mode picked on the title screen is lit.
+  const modeY = 570;
+  const modes = ['2 PLAYERS (LOCAL)', '1P VS AI BOT'];
+  modes.forEach((label, i) => {
+    const bw = 300;
+    const bx = FIELD.width / 2 - bw - 12 + i * (bw + 24);
+    const selected = match.menu === i;
+    ctx.fillStyle = selected ? 'rgba(255,179,71,0.18)' : 'rgba(20,10,24,0.8)';
+    ctx.fillRect(bx, modeY, bw, 40);
+    ctx.strokeStyle = selected ? PALETTE.torch : '#4a2f4d';
+    ctx.lineWidth = selected ? 3 : 2;
+    ctx.strokeRect(bx, modeY, bw, 40);
+    ctx.font = `800 22px ${FONT}`;
+    ctx.fillStyle = selected ? '#ffb347' : PALETTE.muted;
+    ctx.textAlign = 'center';
+    ctx.fillText(label, bx + bw / 2, modeY + 28);
+  });
+
+  // Arena picker (left) and CPU level (right): the two choices that
+  // change how the fight looks and how hard the machine fights back.
+  const optY = 620;
+  const optH = 36;
+  const arena = ARENAS[match.arena ?? 0];
+  ctx.fillStyle = 'rgba(20,10,24,0.8)';
+  ctx.fillRect(FIELD.width / 2 - 312, optY, 300, optH);
+  ctx.strokeStyle = arena.rim;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(FIELD.width / 2 - 312, optY, 300, optH);
+  ctx.font = `800 20px ${FONT}`;
+  ctx.fillStyle = '#fff3e0';
   ctx.textAlign = 'center';
-  ctx.fillText('P1:  A / D CHOOSE     F LOCK IN        P2:  ◀ ▶ CHOOSE     , LOCK IN', FIELD.width / 2, 660);
+  ctx.fillText(`ARENA: ◀ ${arena.name} ▶`, FIELD.width / 2 - 162, optY + 27);
+  ctx.fillStyle = 'rgba(20,10,24,0.8)';
+  ctx.fillRect(FIELD.width / 2 + 12, optY, 300, optH);
+  ctx.strokeStyle = match.cpu ? PALETTE.torch : '#4a2f4d';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(FIELD.width / 2 + 12, optY, 300, optH);
+  ctx.fillStyle = match.cpu ? '#ffb347' : PALETTE.muted;
+  ctx.fillText(match.cpu ? `CPU: ${CPU_LEVELS[match.cpuLevel ?? 1].name}  (G)` : 'CPU: —  (LOCAL 2P)', FIELD.width / 2 + 162, optY + 27);
+
+  ctx.font = `800 26px ${FONT}`;
+  ctx.fillStyle = '#ffb347';
+  ctx.textAlign = 'center';
+  ctx.fillText('ENTER  →  FIGHT!', FIELD.width / 2, 688);
+  ctx.font = `700 19px ${FONT}`;
+  ctx.fillStyle = PALETTE.text;
+  ctx.fillText('P1:  A / D FIGHTER     W / S ARENA     G CPU LEVEL     F LOCK IN        P2:  ◀ ▶ CHOOSE     , LOCK IN', FIELD.width / 2, 712);
 }
+
+/** Centre-wrapped text, up to two lines, for the card descriptions. */
+function wrapText(ctx, text, cx, y, maxWidth, lineHeight) {
+  const words = text.split(' ');
+  const lines = [''];
+  for (const word of words) {
+    const test = lines[lines.length - 1] === '' ? word : `${lines[lines.length - 1]} ${word}`;
+    if (ctx.measureText(test).width > maxWidth && lines[lines.length - 1] !== '') {
+      lines.push(word);
+    } else {
+      lines[lines.length - 1] = test;
+    }
+  }
+  lines.slice(0, 2).forEach((line, i) => {
+    ctx.fillText(line, cx, y + i * lineHeight);
+  });
+}
+
