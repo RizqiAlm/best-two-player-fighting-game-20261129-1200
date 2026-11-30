@@ -10,9 +10,232 @@ import { CPU_LEVELS } from './config.js';
 import { SCREEN_SELECT, SCREEN_TITLE } from './combat.js';
 import { attackPhase } from './fighters.js';
 
+// ---- Painterly helpers (v5): gradients, hand-drawn wobble and prerendered
+// painted layers on top of the v3/v4 geometry. Poses and joints are untouched;
+// only how each shape is filled, shaded and edged changes. ----
+
+/** Deterministic RNG for the grain tile and cloud placement. */
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Lighten (f > 1) or darken (f < 1) a #rrggbb colour. */
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  let r = (n >> 16) & 255;
+  let g = (n >> 8) & 255;
+  let b = n & 255;
+  if (f < 1) { r *= f; g *= f; b *= f; }
+  else { r += (255 - r) * (f - 1); g += (255 - g) * (f - 1); b += (255 - b) * (f - 1); }
+  return `rgb(${r | 0},${g | 0},${b | 0})`;
+}
+
+/** A #rrggbb colour as rgba() with the given alpha. */
+function hexA(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+/** One seeded film-grain tile (128x128), tiled over the frame at low alpha. */
+function makeNoiseTile() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const g = c.getContext('2d');
+  const img = g.createImageData(128, 128);
+  const rnd = mulberry32(1337);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 100 + Math.floor(rnd() * 90);
+    img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+/** A soft glowing dot, the sprite for every star (no more square pixels). */
+let starSprite = null;
+function getStarSprite() {
+  if (starSprite) return starSprite;
+  const c = document.createElement('canvas');
+  c.width = 24;
+  c.height = 24;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(12, 12, 0, 12, 12, 12);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.25, 'rgba(255,255,255,0.7)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 24, 24);
+  starSprite = c;
+  return c;
+}
+
+/** Soft painted clouds: wide flat ellipses of barely-there colour. */
+function paintClouds(g, arena) {
+  const rnd = mulberry32(arena.id === 'frost' ? 41 : arena.id === 'neon' ? 77 : 11);
+  const tones = arena.kind === 'snow'
+    ? ['rgba(220,240,255,0.10)', 'rgba(180,220,255,0.08)']
+    : arena.kind === 'spark'
+      ? ['rgba(255,120,220,0.09)', 'rgba(120,200,255,0.08)']
+      : ['rgba(255,150,90,0.12)', 'rgba(255,190,120,0.08)', 'rgba(200,120,180,0.08)'];
+  for (let i = 0; i < 7; i += 1) {
+    const x = rnd() * FIELD.width;
+    const y = 60 + rnd() * 260;
+    const r = 90 + rnd() * 160;
+    const tone = tones[i % tones.length];
+    const c = g.createRadialGradient(x, y, 4, x, y, r);
+    c.addColorStop(0, tone);
+    c.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = c;
+    g.beginPath();
+    g.ellipse(x, y, r, r * 0.42, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+}
+
+/**
+ * The painted stage base, prerendered once per arena: layered sky, clouds,
+ * sun halo, skyline, hazed ridges, void and platform. Only the twinkling
+ * stars, the aurora waves and the pylon pulse are drawn live on top.
+ */
+const stageBaseCache = new Map();
+function stageBase(arena) {
+  if (stageBaseCache.has(arena.id)) return stageBaseCache.get(arena.id);
+  const c = document.createElement('canvas');
+  c.width = FIELD.width;
+  c.height = FIELD.height;
+  const g = c.getContext('2d');
+  // Sky: linear depth plus a warm radial glow rising from the horizon.
+  const sky = g.createLinearGradient(0, 0, 0, FIELD.groundY);
+  sky.addColorStop(0, arena.skyTop);
+  sky.addColorStop(0.5, arena.skyMid);
+  sky.addColorStop(0.85, arena.skyLow);
+  sky.addColorStop(1, arena.horizonGlow);
+  g.fillStyle = sky;
+  g.fillRect(0, 0, FIELD.width, FIELD.groundY + 80);
+  const warm = g.createRadialGradient(640, 660, 40, 640, 660, 720);
+  warm.addColorStop(0, hexA(arena.horizonGlow, 0.28));
+  warm.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = warm;
+  g.fillRect(0, 0, FIELD.width, FIELD.groundY + 80);
+  paintClouds(g, arena);
+  // Sun (or moon): a bigger halo with a soft horizontal light band.
+  const sunGlow = g.createRadialGradient(640, 400, 8, 640, 400, 320);
+  sunGlow.addColorStop(0, arena.sunGlow);
+  sunGlow.addColorStop(0.35, arena.sunGlow.replace(/[\d.]+\)$/, '0.16)'));
+  sunGlow.addColorStop(1, arena.sunGlow.replace(/[\d.]+\)$/, '0)'));
+  g.fillStyle = sunGlow;
+  g.beginPath();
+  g.arc(640, 400, 320, 0, Math.PI * 2);
+  g.fill();
+  const band = g.createLinearGradient(0, 360, 0, 470);
+  band.addColorStop(0, 'rgba(0,0,0,0)');
+  band.addColorStop(0.5, hexA(arena.horizonGlow, 0.10));
+  band.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = band;
+  g.fillRect(0, 360, FIELD.width, 110);
+  g.fillStyle = arena.sun;
+  g.beginPath();
+  g.arc(640, 400, 66, 0, Math.PI * 2);
+  g.fill();
+  g.strokeStyle = arena.sunRing;
+  g.lineWidth = 5;
+  g.beginPath();
+  g.arc(640, 400, 78, 0, Math.PI * 2);
+  g.stroke();
+  // Skyline (the frost arena's aurora is drawn live instead).
+  if (arena.kind !== 'snow') drawSkyline(g);
+  // Far ridge, then atmospheric haze, then the near ridge.
+  ridge(g, [[0, 560], [180, 380], [340, 520], [520, 360], [700, 540], [880, 390], [1060, 530], [1280, 400]], arena.mountainFar, arena.rimFar);
+  const haze = g.createLinearGradient(0, 320, 0, FIELD.groundY);
+  haze.addColorStop(0, 'rgba(200,170,255,0)');
+  haze.addColorStop(1, hexA(arena.horizonGlow, 0.16));
+  g.fillStyle = haze;
+  g.fillRect(0, 320, FIELD.width, FIELD.groundY - 320);
+  ridge(g, [[0, 600], [140, 480], [300, 590], [480, 470], [660, 600], [840, 480], [1020, 590], [1180, 500], [1280, 570]], arena.mountainNear, arena.rimNear);
+  // The void below the arena.
+  g.fillStyle = arena.floor;
+  g.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
+  // The arena platform, with faint painted sheen streaks on its face.
+  drawPlatform(g, 0, arena);
+  const cx = FIELD.width / 2;
+  const cy = 652;
+  g.strokeStyle = 'rgba(255,255,255,0.05)';
+  g.lineWidth = 10;
+  for (const [dy, rx] of [[-18, 480], [8, 560], [28, 400]]) {
+    g.beginPath();
+    g.ellipse(cx, cy + dy, rx, 16, 0, 0, Math.PI * 2);
+    g.stroke();
+  }
+  stageBaseCache.set(arena.id, c);
+  return c;
+}
+
+/** Twinkling stars as soft glowing dots over the painted sky. */
+function drawStars(ctx, time) {
+  const sprite = getStarSprite();
+  for (let i = 0; i < 70; i += 1) {
+    const x = (i * 137.5 + 31) % FIELD.width;
+    const y = (i * 89.3 + 17) % 290;
+    const tw = 0.35 + 0.65 * Math.abs(Math.sin(time * 1.7 + i * 1.3));
+    const s = i % 3 === 0 ? 7 : 5;
+    ctx.globalAlpha = tw * 0.9;
+    ctx.drawImage(sprite, x - s / 2, y - s / 2, s, s);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** The pylon crystals' glow pulse, drawn live over the static pylons. */
+function drawPylonPulse(ctx, time, arena) {
+  for (const [x, colour, off] of [[92, arena.pylonL, 0], [FIELD.width - 92, arena.pylonR, 2]]) {
+    const pulse = 0.75 + 0.25 * Math.sin(time * 3 + x + off);
+    const glow = ctx.createRadialGradient(x, 584, 2, x, 584, 40);
+    glow.addColorStop(0, '#ffffff');
+    glow.addColorStop(0.35, colour);
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = pulse * 0.9;
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, 584, 40, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
 /** Make the renderer for one canvas; it scales the 1280x720 field to fit. */
 export function createRenderer(canvas) {
   const ctx = canvas.getContext('2d');
+  // Painterly finish, built ONCE: film grain (one seeded tile) plus a soft
+  // vignette, composited into a single 1280x720 canvas. Per frame it is one
+  // drawImage — a pattern fill over the whole frame every frame cost ~40%
+  // of the frame rate in software rendering (37.7 -> 23.3 fps in headless
+  // Playwright), so the grain is baked here, not tiled live.
+  const finishCanvas = (() => {
+    const c = document.createElement('canvas');
+    c.width = FIELD.width;
+    c.height = FIELD.height;
+    const g = c.getContext('2d');
+    const v = g.createRadialGradient(640, 360, 340, 640, 360, 800);
+    v.addColorStop(0, 'rgba(5,2,10,0)');
+    v.addColorStop(0.7, 'rgba(5,2,10,0.05)');
+    v.addColorStop(1, 'rgba(5,2,10,0.26)');
+    g.fillStyle = v;
+    g.fillRect(0, 0, FIELD.width, FIELD.height);
+    g.globalAlpha = 0.05;
+    g.fillStyle = g.createPattern(makeNoiseTile(), 'repeat');
+    g.fillRect(0, 0, FIELD.width, FIELD.height);
+    g.globalAlpha = 1;
+    return c;
+  })();
+  function finishFrame() {
+    ctx.drawImage(finishCanvas, 0, 0);
+  }
   // Big moment text: a heavy hit, a perfect block or a super flashes its
   // name mid-screen for a beat. Staged shots set match.momentText directly.
   let momentText = '';
@@ -71,12 +294,14 @@ export function createRenderer(canvas) {
       if (match.screen === SCREEN_TITLE) {
         drawStage(ctx, match, time);
         drawTitle(ctx, match, time);
+        finishFrame();
         ctx.restore();
         return;
       }
       if (match.screen === SCREEN_SELECT) {
         drawStage(ctx, match, time);
         drawSelect(ctx, match, time);
+        finishFrame();
         ctx.restore();
         return;
       }
@@ -97,7 +322,7 @@ export function createRenderer(canvas) {
       ctx.translate(-camX, -506);
       drawStage(ctx, match, time);
       for (const fighter of match.fighters) drawFighter(ctx, fighter, time);
-      drawProjectiles(ctx, match);
+      drawProjectiles(ctx, match, time);
       drawParticles(ctx, match.particles);
       drawSparks(ctx, match.sparks);
       drawDamageNumbers(ctx, match);
@@ -106,68 +331,24 @@ export function createRenderer(canvas) {
       drawBanner(ctx, match);
       latchMoment(match, time);
       drawMoment(time);
+      finishFrame();
       ctx.restore();
     },
   };
 }
 
-/** The stage for the match's arena: sky, sun, skyline or aurora, ridges, void, platform. */
+/**
+ * The stage: the prerendered painted base per arena, plus the few things
+ * that move — twinkling stars, the aurora waves on Frost Bridge and the
+ * pylon glow pulse. The static paint is drawn once per arena, so the frame
+ * stays cheap even with all the gradients in it.
+ */
 function drawStage(ctx, match, time) {
   const arena = ARENAS[match.arena ?? 0];
-  // Sky: near-black at the top, deep colour, a glowing horizon.
-  const sky = ctx.createLinearGradient(0, 0, 0, FIELD.groundY);
-  sky.addColorStop(0, arena.skyTop);
-  sky.addColorStop(0.5, arena.skyMid);
-  sky.addColorStop(0.85, arena.skyLow);
-  sky.addColorStop(1, arena.horizonGlow);
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, FIELD.width, FIELD.groundY + 80);
-
-  // Stars, fixed positions, gentle twinkle.
-  for (let i = 0; i < 70; i += 1) {
-    const x = (i * 137.5 + 31) % FIELD.width;
-    const y = (i * 89.3 + 17) % 290;
-    const tw = 0.35 + 0.65 * Math.abs(Math.sin(time * 1.7 + i * 1.3));
-    ctx.globalAlpha = tw * 0.9;
-    ctx.fillStyle = i % 5 === 0 ? arena.rim : '#ffffff';
-    ctx.fillRect(x, y, i % 3 === 0 ? 3 : 2, i % 3 === 0 ? 3 : 2);
-  }
-  ctx.globalAlpha = 1;
-
-  // Sun (or moon): a burning disc with a bright ring, low over the arena.
-  const sunGlow = ctx.createRadialGradient(640, 400, 8, 640, 400, 260);
-  sunGlow.addColorStop(0, arena.sunGlow);
-  sunGlow.addColorStop(0.4, arena.sunGlow.replace(/[\d.]+\)$/, '0.22)'));
-  sunGlow.addColorStop(1, arena.sunGlow.replace(/[\d.]+\)$/, '0)'));
-  ctx.fillStyle = sunGlow;
-  ctx.beginPath();
-  ctx.arc(640, 400, 260, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = arena.sun;
-  ctx.beginPath();
-  ctx.arc(640, 400, 66, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = arena.sunRing;
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.arc(640, 400, 78, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Frost Bridge trades the city skyline for an aurora; the other arenas
-  // keep the neon skyline on the horizon.
+  ctx.drawImage(stageBase(arena), 0, 0);
+  drawStars(ctx, time);
   if (arena.kind === 'snow') drawAurora(ctx, time);
-  else drawSkyline(ctx);
-
-  // Two ridges of mountains with a neon rim on their tops.
-  ridge(ctx, [[0, 560], [180, 380], [340, 520], [520, 360], [700, 540], [880, 390], [1060, 530], [1280, 400]], arena.mountainFar, arena.rimFar);
-  ridge(ctx, [[0, 600], [140, 480], [300, 590], [480, 470], [660, 600], [840, 480], [1020, 590], [1180, 500], [1280, 570]], arena.mountainNear, arena.rimNear);
-
-  // The void below the arena.
-  ctx.fillStyle = arena.floor;
-  ctx.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
-
-  // The arena: a platform seen at a tilt, an ellipse with a glowing rim.
-  drawPlatform(ctx, time, arena);
+  drawPylonPulse(ctx, time, arena);
 }
 
 /** Aurora bands over the frozen bridge: slow green and cyan waves. */
@@ -304,12 +485,29 @@ function drawPylon(ctx, x, groundY, colour, time) {
 }
 
 function limb(ctx, x1, y1, x2, y2, width, colour) {
-  ctx.strokeStyle = colour;
-  ctx.lineWidth = width;
   ctx.lineCap = 'round';
+  // Painted limb: a gradient along the bone (lit at the joint, shaded at
+  // the far end) plus a thin highlight on the lit edge.
+  const grad = ctx.createLinearGradient(x1, y1, x2, y2);
+  grad.addColorStop(0, shade(colour, 1.35));
+  grad.addColorStop(0.55, colour);
+  grad.addColorStop(1, shade(colour, 0.55));
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = width;
   ctx.beginPath();
   ctx.moveTo(x1, y1);
   ctx.lineTo(x2, y2);
+  ctx.stroke();
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = (-dy / len) * width * 0.22;
+  const ny = (dx / len) * width * 0.22;
+  ctx.strokeStyle = 'rgba(255,255,255,0.20)';
+  ctx.lineWidth = Math.max(2, width * 0.28);
+  ctx.beginPath();
+  ctx.moveTo(x1 + nx, y1 + ny);
+  ctx.lineTo(x2 + nx, y2 + ny);
   ctx.stroke();
 }
 
@@ -462,8 +660,12 @@ function drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, lying) 
   const applyCrouch = (p) => [p[0], p[1] + crouch];
 
   // Cape: a cloth panel behind the torso, swinging with the idle bob.
+  // Painted: a dark gradient, fold strokes and a rim-lit outer edge.
   const sway = Math.sin(time * 2.2 + fighter.index * 2) * 6;
-  ctx.fillStyle = dark;
+  const capeGrad = ctx.createLinearGradient(-40, -170 + crouch, -10, -50);
+  capeGrad.addColorStop(0, shade(dark, 1.25));
+  capeGrad.addColorStop(1, shade(dark, 0.5));
+  ctx.fillStyle = capeGrad;
   ctx.beginPath();
   ctx.moveTo(-18, -168 + crouch);
   ctx.quadraticCurveTo(-46 - sway, -120, -32 - sway, -48);
@@ -471,14 +673,24 @@ function drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, lying) 
   ctx.lineTo(-4, -150 + crouch);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = trim;
-  ctx.globalAlpha = 0.5;
-  ctx.lineWidth = 2;
+  // Cloth folds: two dark curves following the drape.
+  ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-20, -160 + crouch);
+  ctx.quadraticCurveTo(-38 - sway, -120, -28 - sway, -60);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-12, -156 + crouch);
+  ctx.quadraticCurveTo(-30 - sway, -116, -18 - sway, -56);
+  ctx.stroke();
+  // Rim light on the outer edge.
+  ctx.strokeStyle = hexA(trim, 0.45);
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.moveTo(-18, -168 + crouch);
   ctx.quadraticCurveTo(-46 - sway, -120, -32 - sway, -48);
   ctx.stroke();
-  ctx.globalAlpha = 1;
 
   // Back leg: thigh and shin, then the boot.
   const [hipB, kneeB, footB] = [applyCrouch(pose.hipB), applyCrouch(pose.kneeB), applyCrouch(pose.footB)];
@@ -497,7 +709,14 @@ function drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, lying) 
   const hipY = -94 + crouch;
   const shoulderW = torsoW + 14;
   const waistW = torsoW - 22;
-  ctx.fillStyle = body;
+  // Torso, painted: light falls from above, so the chest is lit and the
+  // waist falls into shade; a soft highlight sits on the breastplate and
+  // the element rim-light catches the front edge.
+  const torsoGrad = ctx.createLinearGradient(0, shoulderY, 0, hipY);
+  torsoGrad.addColorStop(0, shade(body, 1.45));
+  torsoGrad.addColorStop(0.45, body);
+  torsoGrad.addColorStop(1, shade(body, 0.5));
+  ctx.fillStyle = torsoGrad;
   ctx.beginPath();
   ctx.moveTo(-shoulderW / 2, shoulderY);
   ctx.lineTo(shoulderW / 2, shoulderY);
@@ -505,11 +724,44 @@ function drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, lying) 
   ctx.lineTo(-waistW / 2, hipY);
   ctx.closePath();
   ctx.fill();
+  // Rough outline: a second stroke, offset by a pixel, so the edge reads
+  // hand-drawn rather than CAD-clean.
   ctx.strokeStyle = dark;
   ctx.lineWidth = 3;
   ctx.stroke();
-  // Chest plate: a lighter panel with a centre seam.
-  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  ctx.save();
+  ctx.translate(1.2, -1);
+  ctx.globalAlpha = 0.4;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+  // Soft highlight on the chest.
+  const chestGlow = ctx.createRadialGradient(6, shoulderY + 26, 2, 6, shoulderY + 26, 34);
+  chestGlow.addColorStop(0, 'rgba(255,255,255,0.28)');
+  chestGlow.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = chestGlow;
+  ctx.beginPath();
+  ctx.ellipse(6, shoulderY + 26, 26, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Rim light on the front edge.
+  ctx.strokeStyle = hexA(r.glow, 0.55);
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(shoulderW / 2 - 2, shoulderY + 8);
+  ctx.lineTo(waistW / 2 - 2, hipY - 6);
+  ctx.stroke();
+  // Cloth folds across the torso.
+  ctx.strokeStyle = 'rgba(0,0,0,0.16)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-shoulderW / 2 + 12, shoulderY + 34);
+  ctx.quadraticCurveTo(0, shoulderY + 44, waistW / 2 - 8, hipY - 26);
+  ctx.stroke();
+  // Chest plate: a lighter panel with a centre seam and a specular dot.
+  const plateGrad = ctx.createLinearGradient(0, shoulderY + 6, 0, hipY - 18);
+  plateGrad.addColorStop(0, 'rgba(255,255,255,0.30)');
+  plateGrad.addColorStop(1, 'rgba(255,255,255,0.05)');
+  ctx.fillStyle = plateGrad;
   ctx.beginPath();
   ctx.moveTo(-shoulderW / 2 + 10, shoulderY + 6);
   ctx.lineTo(shoulderW / 2 - 10, shoulderY + 6);
@@ -517,18 +769,31 @@ function drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, lying) 
   ctx.lineTo(-waistW / 2 + 2, hipY - 18);
   ctx.closePath();
   ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(-shoulderW / 4, shoulderY + 16, 7, 4, -0.4, 0, Math.PI * 2);
+  ctx.fill();
   ctx.strokeStyle = 'rgba(0,0,0,0.25)';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(0, shoulderY + 8);
   ctx.lineTo(0, hipY - 18);
   ctx.stroke();
-  // Sash: a diagonal band in the accent colour.
-  ctx.strokeStyle = r.accent;
+  // Sash: a diagonal band, painted with a gradient and a bright edge.
+  const sashGrad = ctx.createLinearGradient(-shoulderW / 2, shoulderY, waistW / 2, hipY);
+  sashGrad.addColorStop(0, shade(r.accent, 1.3));
+  sashGrad.addColorStop(1, shade(r.accent, 0.65));
+  ctx.strokeStyle = sashGrad;
   ctx.lineWidth = 10;
   ctx.beginPath();
   ctx.moveTo(-shoulderW / 2 + 6, shoulderY + 10);
   ctx.lineTo(waistW / 2 - 4, hipY - 10);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-shoulderW / 2 + 6, shoulderY + 6);
+  ctx.lineTo(waistW / 2 - 4, hipY - 14);
   ctx.stroke();
   // Belt with a gold buckle.
   ctx.fillStyle = dark;
@@ -538,16 +803,23 @@ function drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, lying) 
   // Element emblem on the chest.
   drawEmblem(ctx, r, 0, shoulderY + 34);
 
-  // Pauldrons: big rounded shoulder pads.
+  // Pauldrons: big rounded shoulder pads, painted metal with a specular dot.
   const [shF, elF, fistF] = [applyCrouch(pose.shF), applyCrouch(pose.elF), applyCrouch(pose.fistF)];
-  ctx.fillStyle = trim;
+  const pauldronGrad = ctx.createRadialGradient(shF[0] - 5, shF[1] - 6, 2, shF[0], shF[1], 18);
+  pauldronGrad.addColorStop(0, '#ffffff');
+  pauldronGrad.addColorStop(0.35, trim);
+  pauldronGrad.addColorStop(1, shade(trim, 0.55));
+  ctx.fillStyle = pauldronGrad;
   ctx.beginPath();
   ctx.arc(shF[0], shF[1], 17, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = dark;
   ctx.lineWidth = 2;
   ctx.stroke();
-  ctx.fillStyle = dark;
+  const pauldronBack = ctx.createRadialGradient(shB[0] - 4, shB[1] - 5, 2, shB[0], shB[1], 16);
+  pauldronBack.addColorStop(0, shade(dark, 1.4));
+  pauldronBack.addColorStop(1, shade(dark, 0.7));
+  ctx.fillStyle = pauldronBack;
   ctx.beginPath();
   ctx.arc(shB[0], shB[1], 15, 0, Math.PI * 2);
   ctx.fill();
@@ -569,11 +841,37 @@ function drawDetailedBody(ctx, fighter, r, wide, body, dark, trim, time, lying) 
 
   // Weapon in the back hand, drawn last so it reads over the body.
   drawWeapon(ctx, r, fistB, pose.weaponAngle, fighter);
+
+  // Block shield: a painted gradient arc in front of a guarding fighter,
+  // bright at the centre and fading at the tips, with a soft outer glow.
+  if (fighter.state === 'block' && !lying) {
+    const shieldGrad = ctx.createLinearGradient(30, -180, 30, -40);
+    shieldGrad.addColorStop(0, 'rgba(255,255,255,0.05)');
+    shieldGrad.addColorStop(0.5, hexA(r.glow, 0.55));
+    shieldGrad.addColorStop(1, 'rgba(255,255,255,0.05)');
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = shieldGrad;
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(58, -112, 62, -1.15, 1.15);
+    ctx.stroke();
+    ctx.globalAlpha = 0.25;
+    ctx.lineWidth = 20;
+    ctx.beginPath();
+    ctx.arc(58, -112, 62, -1.15, 1.15);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
-/** A boot: a dark foot with a trim sole. */
+/** A boot: a dark foot with a trim sole, painted with a top light. */
 function drawBoot(ctx, foot, dark, trim) {
-  ctx.fillStyle = dark;
+  const bootGrad = ctx.createLinearGradient(foot[0], foot[1] - 12, foot[0], foot[1] + 4);
+  bootGrad.addColorStop(0, shade(dark, 1.4));
+  bootGrad.addColorStop(1, shade(dark, 0.6));
+  ctx.fillStyle = bootGrad;
   ctx.beginPath();
   ctx.ellipse(foot[0] + 4, foot[1] - 4, 15, 8, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -584,7 +882,10 @@ function drawBoot(ctx, foot, dark, trim) {
 /** A fist: a round knuckle, or a big stone gauntlet for Bryn. */
 function drawFist(ctx, r, fist, radius) {
   if (r.id === 'bryn') {
-    ctx.fillStyle = r.dark;
+    const gauntGrad = ctx.createLinearGradient(fist[0] - 12, fist[1] - 11, fist[0] + 12, fist[1] + 11);
+    gauntGrad.addColorStop(0, shade(r.dark, 1.5));
+    gauntGrad.addColorStop(1, shade(r.dark, 0.6));
+    ctx.fillStyle = gauntGrad;
     ctx.beginPath();
     ctx.roundRect(fist[0] - 12, fist[1] - 11, 24, 22, 7);
     ctx.fill();
@@ -596,7 +897,11 @@ function drawFist(ctx, r, fist, radius) {
     ctx.fillRect(fist[0] + 3, fist[1] - 6, 4, 4);
     return;
   }
-  ctx.fillStyle = r.skin;
+  const fistGrad = ctx.createRadialGradient(fist[0] - 3, fist[1] - 4, 1, fist[0], fist[1], radius + 2);
+  fistGrad.addColorStop(0, shade(r.skin, 1.25));
+  fistGrad.addColorStop(0.6, r.skin);
+  fistGrad.addColorStop(1, shade(r.skin, 0.7));
+  ctx.fillStyle = fistGrad;
   ctx.beginPath();
   ctx.arc(fist[0], fist[1], radius, 0, Math.PI * 2);
   ctx.fill();
@@ -609,7 +914,11 @@ function drawFist(ctx, r, fist, radius) {
 function drawEmblem(ctx, r, x, y) {
   ctx.save();
   ctx.translate(x, y);
-  ctx.fillStyle = r.trim;
+  const emblemGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, 11);
+  emblemGrad.addColorStop(0, '#ffffff');
+  emblemGrad.addColorStop(0.45, r.trim);
+  emblemGrad.addColorStop(1, shade(r.trim, 0.6));
+  ctx.fillStyle = emblemGrad;
   ctx.shadowColor = r.glow;
   ctx.shadowBlur = 8;
   if (r.id === 'agnar') {
@@ -653,13 +962,37 @@ function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
   const hy = head[1] + crouch;
   const flash = fighter.flashT > 0;
 
-  // Face.
-  ctx.fillStyle = flash ? r.pale : skin;
+  // Face, painted: light from above, warm shadow under the chin, a blush
+  // on the cheek, and a slightly wobbled outline so it reads hand-drawn.
+  const faceGrad = ctx.createRadialGradient(hx - 6, hy - 8, 2, hx, hy, 22);
+  faceGrad.addColorStop(0, flash ? '#ffffff' : shade(skin, 1.25));
+  faceGrad.addColorStop(0.6, flash ? r.pale : skin);
+  faceGrad.addColorStop(1, flash ? r.pale : shade(skin, 0.72));
+  ctx.fillStyle = faceGrad;
   ctx.beginPath();
   ctx.arc(hx, hy, 20, 0, Math.PI * 2);
   ctx.fill();
+  // Blush on both cheeks.
+  ctx.fillStyle = 'rgba(255,120,120,0.22)';
+  ctx.beginPath();
+  ctx.ellipse(hx + 11, hy + 5, 5, 3.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(hx - 12, hy + 5, 4, 3, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Wobbled outline: the circle drawn in six arcs with a pixel of jitter.
   ctx.strokeStyle = dark;
   ctx.lineWidth = 2;
+  ctx.beginPath();
+  const wob = mulberry32(7 + fighter.index * 13);
+  for (let s = 0; s < 6; s += 1) {
+    const a0 = (s / 6) * Math.PI * 2;
+    const a1 = ((s + 1) / 6) * Math.PI * 2;
+    const rr = 20 + (wob() - 0.5) * 2;
+    if (s === 0) ctx.moveTo(hx + Math.cos(a0) * rr, hy + Math.sin(a0) * rr);
+    ctx.arc(hx, hy, rr, a0, a1);
+  }
+  ctx.closePath();
   ctx.stroke();
 
   // Glowing eyes.
@@ -672,6 +1005,11 @@ function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
   ctx.fill();
   ctx.beginPath();
   ctx.arc(hx - 4, hy - 3, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  // A tiny specular dot in the front eye.
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(hx + 9, hy - 4, 1.4, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
   // Angry brows.
@@ -692,7 +1030,12 @@ function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
   // Hair or helm, by fighter.
   if (r.id === 'agnar') {
     // Flame hair: spiky tongues in orange and gold, plus a headband.
-    ctx.fillStyle = '#ff7a2e';
+    // Painted: a gradient from gold at the tips to deep orange at the roots.
+    const flameGrad = ctx.createLinearGradient(hx, hy - 38, hx, hy - 6);
+    flameGrad.addColorStop(0, '#ffd23e');
+    flameGrad.addColorStop(0.55, '#ff7a2e');
+    flameGrad.addColorStop(1, '#e2482e');
+    ctx.fillStyle = flameGrad;
     ctx.beginPath();
     ctx.moveTo(hx - 18, hy - 8);
     ctx.lineTo(hx - 14, hy - 34);
@@ -719,7 +1062,11 @@ function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
     ctx.save();
     ctx.shadowColor = r.glow;
     ctx.shadowBlur = 10;
-    ctx.fillStyle = '#aee9ff';
+    const crownGrad = ctx.createLinearGradient(hx, hy - 42, hx, hy - 12);
+    crownGrad.addColorStop(0, '#ffffff');
+    crownGrad.addColorStop(0.5, '#aee9ff');
+    crownGrad.addColorStop(1, '#5fb8e8');
+    ctx.fillStyle = crownGrad;
     ctx.beginPath();
     ctx.moveTo(hx - 16, hy - 12);
     ctx.lineTo(hx - 12, hy - 38);
@@ -731,7 +1078,10 @@ function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
     ctx.fill();
     ctx.restore();
     // Long hair flowing back.
-    ctx.fillStyle = '#2fa8d8';
+    const sylviHair = ctx.createLinearGradient(hx - 30, hy - 10, hx - 12, hy + 34);
+    sylviHair.addColorStop(0, '#5fc4e8');
+    sylviHair.addColorStop(1, '#145a7d');
+    ctx.fillStyle = sylviHair;
     ctx.beginPath();
     ctx.moveTo(hx - 14, hy - 10);
     ctx.quadraticCurveTo(hx - 30, hy + 10, hx - 26, hy + 34);
@@ -741,7 +1091,10 @@ function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
     ctx.fill();
   } else if (r.id === 'kazu') {
     // Spiky dark hair, a headband with tails, a bolt mark on the forehead.
-    ctx.fillStyle = '#2a1840';
+    const kazuHair = ctx.createLinearGradient(hx, hy - 36, hx, hy - 6);
+    kazuHair.addColorStop(0, '#5a3a8a');
+    kazuHair.addColorStop(1, '#1c0f30');
+    ctx.fillStyle = kazuHair;
     ctx.beginPath();
     ctx.moveTo(hx - 18, hy - 6);
     ctx.lineTo(hx - 20, hy - 30);
@@ -772,12 +1125,18 @@ function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
     ctx.fill();
   } else {
     // Horned helm: a dark dome and two heavy bone horns, plus a beard.
-    ctx.fillStyle = dark;
+    const helmGrad = ctx.createLinearGradient(hx, hy - 24, hx, hy + 16);
+    helmGrad.addColorStop(0, shade(dark, 1.5));
+    helmGrad.addColorStop(1, shade(dark, 0.6));
+    ctx.fillStyle = helmGrad;
     ctx.beginPath();
     ctx.arc(hx, hy - 4, 20, Math.PI, 0);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = '#e8dcc0';
+    const hornGrad = ctx.createLinearGradient(hx - 40, hy - 30, hx + 40, hy - 4);
+    hornGrad.addColorStop(0, '#f5ecd4');
+    hornGrad.addColorStop(1, '#b8a888');
+    ctx.fillStyle = hornGrad;
     ctx.beginPath();
     ctx.moveTo(hx - 14, hy - 12);
     ctx.quadraticCurveTo(hx - 38, hy - 30, hx - 40, hy - 8);
@@ -791,7 +1150,10 @@ function drawHead(ctx, fighter, r, skin, trim, dark, crouch, time) {
     ctx.closePath();
     ctx.fill();
     // Beard.
-    ctx.fillStyle = '#3a2a1a';
+    const beardGrad = ctx.createLinearGradient(hx, hy + 8, hx, hy + 30);
+    beardGrad.addColorStop(0, '#5a4630');
+    beardGrad.addColorStop(1, '#2a1e12');
+    ctx.fillStyle = beardGrad;
     ctx.beginPath();
     ctx.moveTo(hx - 12, hy + 8);
     ctx.quadraticCurveTo(hx + 2, hy + 30, hx + 16, hy + 8);
@@ -817,8 +1179,12 @@ function drawWeapon(ctx, r, hand, angleDeg, fighter) {
     ctx.save();
     ctx.shadowColor = '#ff7a2e';
     ctx.shadowBlur = 16;
-    // Blade: orange with a white-hot core.
-    ctx.fillStyle = '#ff7a2e';
+    // Blade: a painted gradient, hot at the edge, deep at the spine.
+    const bladeGrad = ctx.createLinearGradient(6, -8, 98, 0);
+    bladeGrad.addColorStop(0, '#ff9a3c');
+    bladeGrad.addColorStop(0.6, '#ff7a2e');
+    bladeGrad.addColorStop(1, '#ffb347');
+    ctx.fillStyle = bladeGrad;
     ctx.beginPath();
     ctx.moveTo(6, -8);
     ctx.lineTo(86, -3);
@@ -854,7 +1220,11 @@ function drawWeapon(ctx, r, hand, angleDeg, fighter) {
     ctx.moveTo(-46, 0);
     ctx.lineTo(62, 0);
     ctx.stroke();
-    ctx.fillStyle = '#aee9ff';
+    const crystalGrad = ctx.createLinearGradient(56, 0, 84, 0);
+    crystalGrad.addColorStop(0, '#ffffff');
+    crystalGrad.addColorStop(0.5, '#aee9ff');
+    crystalGrad.addColorStop(1, '#37c8ff');
+    ctx.fillStyle = crystalGrad;
     ctx.beginPath();
     ctx.moveTo(62, -13);
     ctx.lineTo(84, 0);
@@ -876,7 +1246,10 @@ function drawWeapon(ctx, r, hand, angleDeg, fighter) {
     ctx.shadowColor = '#a855f7';
     ctx.shadowBlur = 16;
     // Curved katana blade, edge glowing.
-    ctx.strokeStyle = '#f3e8ff';
+    const katanaGrad = ctx.createLinearGradient(0, 0, 92, -6);
+    katanaGrad.addColorStop(0, '#ffffff');
+    katanaGrad.addColorStop(1, '#c084fc');
+    ctx.strokeStyle = katanaGrad;
     ctx.lineWidth = 7;
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -897,7 +1270,11 @@ function drawWeapon(ctx, r, hand, angleDeg, fighter) {
     ctx.save();
     ctx.shadowColor = '#4ade80';
     ctx.shadowBlur = 16;
-    ctx.fillStyle = '#8a7a6e';
+    const boulderGrad = ctx.createRadialGradient(6, -5, 2, 10, 0, 16);
+    boulderGrad.addColorStop(0, '#c9b8a6');
+    boulderGrad.addColorStop(0.6, '#8a7a6e');
+    boulderGrad.addColorStop(1, '#4a3a32');
+    ctx.fillStyle = boulderGrad;
     ctx.beginPath();
     ctx.arc(10, 0, 15, 0, Math.PI * 2);
     ctx.fill();
@@ -925,7 +1302,7 @@ function drawKoStars(ctx, fighter, time) {
   }
 }
 
-function drawProjectiles(ctx, match) {
+function drawProjectiles(ctx, match, time) {
   for (const projectile of match.projectiles) {
     const owner = match.fighters[projectile.owner];
     const r = owner.roster;
@@ -953,19 +1330,34 @@ function drawProjectiles(ctx, match) {
     // The projectile's shape is its element: flame, ice shard, bolt, rock.
     ctx.fillStyle = r.trim;
     if (r.id === 'agnar') {
-      // Flame teardrop, tail streaming behind.
+      // Layered flame: a big orange tongue, a yellow mid-tongue and a
+      // white-hot core, flickering with time — no longer a plain orb.
+      const flick = Math.sin(time * 22 + projectile.x * 0.05) * 4;
+      ctx.fillStyle = '#ff7a2e';
       ctx.beginPath();
-      ctx.moveTo(projectile.x + dir * 30, projectile.y);
-      ctx.quadraticCurveTo(projectile.x + dir * 6, projectile.y - 26, projectile.x - dir * 22, projectile.y);
-      ctx.quadraticCurveTo(projectile.x + dir * 6, projectile.y + 26, projectile.x + dir * 30, projectile.y);
+      ctx.moveTo(projectile.x + dir * 34, projectile.y);
+      ctx.quadraticCurveTo(projectile.x + dir * 8, projectile.y - 30 - flick, projectile.x - dir * 26, projectile.y);
+      ctx.quadraticCurveTo(projectile.x + dir * 8, projectile.y + 30 + flick, projectile.x + dir * 34, projectile.y);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = '#ffc23e';
       ctx.beginPath();
-      ctx.arc(projectile.x + dir * 8, projectile.y, 10, 0, Math.PI * 2);
+      ctx.moveTo(projectile.x + dir * 26, projectile.y);
+      ctx.quadraticCurveTo(projectile.x + dir * 6, projectile.y - 20 - flick, projectile.x - dir * 16, projectile.y);
+      ctx.quadraticCurveTo(projectile.x + dir * 6, projectile.y + 20 + flick, projectile.x + dir * 26, projectile.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fff6d8';
+      ctx.beginPath();
+      ctx.arc(projectile.x + dir * 8, projectile.y, 9, 0, Math.PI * 2);
       ctx.fill();
     } else if (r.id === 'sylvi') {
-      // Spinning ice shard.
+      // Spinning ice shard, painted white to cyan.
+      const shardGrad = ctx.createLinearGradient(projectile.x - dir * 32, projectile.y, projectile.x + dir * 32, projectile.y);
+      shardGrad.addColorStop(0, '#ffffff');
+      shardGrad.addColorStop(0.5, '#aee9ff');
+      shardGrad.addColorStop(1, '#37c8ff');
+      ctx.fillStyle = shardGrad;
       ctx.beginPath();
       ctx.moveTo(projectile.x + dir * 32, projectile.y);
       ctx.lineTo(projectile.x, projectile.y - 22);
@@ -978,7 +1370,12 @@ function drawProjectiles(ctx, match) {
       ctx.arc(projectile.x, projectile.y, 7, 0, Math.PI * 2);
       ctx.fill();
     } else if (r.id === 'kazu') {
-      // A jagged bolt.
+      // A jagged bolt, painted white to violet.
+      const boltGrad = ctx.createLinearGradient(projectile.x - dir * 16, projectile.y, projectile.x + dir * 30, projectile.y);
+      boltGrad.addColorStop(0, '#e9d5ff');
+      boltGrad.addColorStop(0.5, '#c084fc');
+      boltGrad.addColorStop(1, '#ffffff');
+      ctx.fillStyle = boltGrad;
       ctx.beginPath();
       ctx.moveTo(projectile.x + dir * 30, projectile.y - 14);
       ctx.lineTo(projectile.x + dir * 4, projectile.y - 2);
@@ -989,7 +1386,12 @@ function drawProjectiles(ctx, match) {
       ctx.closePath();
       ctx.fill();
     } else {
-      // A cracked boulder.
+      // A cracked boulder, lit from above.
+      const rockGrad = ctx.createRadialGradient(projectile.x - 8, projectile.y - 10, 2, projectile.x, projectile.y, 26);
+      rockGrad.addColorStop(0, '#c9b8a6');
+      rockGrad.addColorStop(0.6, '#8a7a6e');
+      rockGrad.addColorStop(1, '#4a3a32');
+      ctx.fillStyle = rockGrad;
       ctx.beginPath();
       ctx.arc(projectile.x, projectile.y, 24, 0, Math.PI * 2);
       ctx.fill();
@@ -1020,8 +1422,14 @@ function drawSparks(ctx, sparks) {
   for (const spark of sparks) {
     const alpha = Math.max(0, spark.life / spark.maxLife);
     if (spark.ring) {
-      // A shockwave ring, expanding as it fades.
+      // A shockwave ring, expanding as it fades, with a soft outer halo.
       const progress = 1 - spark.life / spark.maxLife;
+      ctx.globalAlpha = alpha * 0.18;
+      ctx.strokeStyle = spark.colour;
+      ctx.lineWidth = 16 * (1 - progress) + 4;
+      ctx.beginPath();
+      ctx.arc(spark.x, spark.y, 12 + progress * 130, 0, Math.PI * 2);
+      ctx.stroke();
       ctx.globalAlpha = alpha * 0.9;
       ctx.strokeStyle = spark.colour;
       ctx.lineWidth = 7 * (1 - progress) + 2;
@@ -1037,8 +1445,16 @@ function drawSparks(ctx, sparks) {
     }
     ctx.globalAlpha = alpha;
     if (spark.size >= 12) {
-      // Big sparks are four-point stars, so the impact reads at small size.
+      // Big sparks are four-point stars with a glow halo, so the impact
+      // reads at small size.
       const s = spark.size;
+      const starGlow = ctx.createRadialGradient(spark.x, spark.y, 2, spark.x, spark.y, s * 2.4);
+      starGlow.addColorStop(0, hexA(spark.colour, 0.5));
+      starGlow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = starGlow;
+      ctx.beginPath();
+      ctx.arc(spark.x, spark.y, s * 2.4, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = spark.colour;
       ctx.beginPath();
       ctx.moveTo(spark.x, spark.y - s * 1.6);
@@ -1089,7 +1505,11 @@ function drawDamageNumbers(ctx, match) {
 function bar(ctx, x, y, width, height, fraction, colour, flip) {
   ctx.fillStyle = PALETTE.healthBack;
   ctx.fillRect(x, y, width, height);
-  ctx.fillStyle = colour;
+  const barGrad = ctx.createLinearGradient(0, y, 0, y + height);
+  barGrad.addColorStop(0, shade(colour, 1.3));
+  barGrad.addColorStop(0.55, colour);
+  barGrad.addColorStop(1, shade(colour, 0.6));
+  ctx.fillStyle = barGrad;
   const fillWidth = Math.max(0, width * fraction);
   if (flip) ctx.fillRect(x + width - fillWidth, y, fillWidth, height);
   else ctx.fillRect(x, y, fillWidth, height);
@@ -1347,7 +1767,10 @@ function drawSelect(ctx, match, time) {
     const p1Locked = p1Here && match.select.p1Locked;
     const p2Locked = p2Here && match.select.p2Locked;
 
-    ctx.fillStyle = '#1d1220';
+    const cardGrad = ctx.createLinearGradient(x, cardY, x, cardY + cardH);
+    cardGrad.addColorStop(0, '#251830');
+    cardGrad.addColorStop(1, '#140b1c');
+    ctx.fillStyle = cardGrad;
     ctx.fillRect(x, cardY, cardW, cardH);
     ctx.strokeStyle = roster.glow;
     ctx.lineWidth = p1Here || p2Here ? 5 : 2;
