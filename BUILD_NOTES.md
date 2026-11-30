@@ -106,3 +106,195 @@ teks SUPER dan hint bawah yang tadinya terpotong.
 - Suara musik hanya loop bass sederhana.
 - Round 3 (tutup 13:00 WIB) tidak terkejar; target submit pertama sebelum
   17:00 WIB untuk final heat 19:00 WIB.
+
+## v3 — Gambar ulang visual (30 Nov 2026 ~12:42–13:00 WIB)
+
+Ndoro menilai jujur: screenshot v1/v2 "jelas kurang" — fighter stick figure
+geometris, ngimpi masuk leaderboard. Referensi baru: "CYBER SUMO: NEON RING"
+(@msbrewc) — arena berperspektif + neon di atas gelap + kartu pilih fighter
+lengkap + teks momen besar. v3 gambar ulang total, hanya visual
+(render.js, fighters.js tidak disentuh logikanya — hanya config.js
+ditambah role/desc/skin + palet neon; main.ts TIDAK diubah).
+
+### Yang digambar ulang
+
+- **Fighter (render.js: drawFighter/drawDetailedBody/drawHead/drawWeapon)** —
+  bukan lagi stick figure: torso armor berlapis (chest plate + sash diagonal +
+  sabuk + emblem elemen), pauldron, lengan/kaki dua segmen dengan sendi,
+  boots, wajah (kulit, mata bercahaya, alis marah, mulut), rambut/helm khas
+  (rambut api Agnar, mahkota es + rambut panjang Sylvi, rambut spike +
+  headband + tanda petir Kazu, helm bertanduk + janggut Bryn), jubah
+  belakang yang bergoyang, dan SENJATA di tangan belakang yang bercahaya
+  (pedang api Agnar, tongkat es Sylvi, katana Kazu, sarung tangan batu Bryn +
+  orb batu saat special). Pose dari sistem sendi: idle, walk, jump, block,
+  jab/kick/heavy/special, hit, KO, win — semua siluet berbeda.
+- **Stage (render.js: drawStage/drawSkyline/ridge/drawPlatform/drawPylon)** —
+  langit gelap (hampir hitam → violet → magenta), 70 bintang berkelip,
+  matahari neon bercahaya + ring, skyline kota dengan jendela cyan/magenta,
+  dua baris gunung dengan rim neon, dan ARENA BERPERSPEKTIF: platform elips
+  dengan rim cyan bercahaya + glow, garis perspektif, ring dalam, dan dua
+  pylon kristal neon di ujung (oranye kiri, cyan kanan). Lantai datar diganti
+  void gelap di bawah arena.
+- **Efek** — spark besar kini bintang 4-sisi + shockwave ring yang mengembang
+  (dipakai di cover + KO); proyektil per elemen (teardrop api, shard es,
+  petir, batu retak) dengan glow + ekor komet; health bar + banner K.O.!
+  diberi glow neon.
+- **Teks momen besar** — sistem moment di renderer: heavy → "CRITICAL!",
+  block → "PERFECT BLOCK!", special → "SUPER MOVE!" (live), dan staged
+  lewat match.momentText: cover "CLASH!", special "INFERNO BURST!".
+- **Layar judul** — dua fighter berdiri mengapit judul emas bercahaya.
+- **Layar pilih fighter** — kartu lengkap: portrait fighter detail dengan
+  glow elemen, nama besar, title + peran (BALANCED/AGILE/SWIFT/HEAVY),
+  deskripsi satu baris, stat SPD/PWR/RNG, SUPER, tombol mode
+  "2 PLAYERS (LOCAL)" / "1P VS AI BOT" (mode terpilih menyala) +
+  "ENTER → FIGHT!" (selalu tampil — tadinya sempat hilang karena blink
+  di frame beku) + hint kontrol.
+- **Cover (shots.js)** — bukan lagi tendangan biasa: kedua fighter MELAYANG
+  di udara, senjata berbenturan, ledakan spark + shockwave ring di titik
+  bentur, teks "CLASH!", health 78/86, timer 47. Iterasi: ledakan pertama
+  terlalu besar sampai menutupi fighter → dikecilkan (6 bintang, lebih
+  tersebar, lebih pudar) supaya senjata tetap terlihat.
+- **KO** — tubuh tergeletak diangkat sedikit (translate mengikuti facing)
+  supaya tidak terpotong bawah layar + tidak menabrak meter; shockwave
+  ring di titik jatuh; spark 18.
+- **Special** — fireball lebih dekat ke guard + flare block biru.
+
+### Screenshot v3 (4 file, JPEG 1280x720, masing-masing < 256 KiB)
+
+1. `1-cover.jpg` (91 KB) — Agnar vs Sylvi melayang, senjata berbenturan,
+   "CLASH!", health 78/86, timer 47.
+2. `2-select.jpg` (148 KB) — 4 kartu lengkap, P1 ✓ Sylvi, P2 Kazu,
+   tombol mode + "ENTER → FIGHT!".
+3. `3-special.jpg` (101 KB) — "INFERNO BURST!", fireball vs block Sylvi.
+4. `4-ko.jpg` (100 KB) — "K.O.!" + "PLAYER 1 WINS", Agnar pedang terangkat,
+   Sylvi tergeletak penuh + shockwave.
+
+Pemeriksaan: contact sheet ala juri (cover 768px + 3 kecil) + tiap shot
+diperkecil 380px — dua fighter, health bar, dan aksi tetap terbaca di
+semuanya (lihat /tmp/contact-sheet.jpg). Play-test ulang OK (14 jab →
+health P2 100 → 70, VS CPU jalan, tanpa error console/page).
+
+### Verifikasi v3 (30 Nov 2026 ~13:00 WIB)
+
+- Simulasi grader persis (copy repo read-only 0444/0555, cwd=/, user
+  nobody 65534, /output fresh): **EXIT=0**, dossier.json 683.640 byte
+  (di bawah cap 1,5 MiB), 4 screenshot tersalin. main.ts tidak diubah
+  sejak perbaikan run_completes v2 (hanya hapus isi /output).
+- main.ts lokal + kit check + bundle + submit v3 dilakukan agen utama
+  (bukan builder ini).
+
+### Penilaian jujur vs referensi
+
+- v3 sudah jauh di atas v1/v2: fighter berwajah + bersenjata, arena
+  berperspektif + neon, teks momen besar, kartu select lengkap — setara
+  gaya "Grand Lever" (vektor datar bersih) dan mendekati "Tidebreak
+  Brawl" (senja hangat). Masih di bawah "Emberfall Arena" (cover
+  poster-like dengan karakter chibi detail) dan "Pure Lattice" (wayang,
+  sangat khas): karakter kita masih vektor datar geometris, bukan
+  ilustrasi painterly — batas yang wajar untuk gambar-kode dalam waktu
+  yang ada. Peluang masuk 50 besar naik nyata dibanding v2; top 10
+  tetap ambisius.
+- Sisa cacat kecil yang diketahui: tubuh Sylvi yang KO masih sedikit
+  menyentuh meter SPECIAL kanan bawah; fireball Agnar masih lebih mirip
+  orb bercahaya daripada lidah api; torso fighter masih cenderung kotak
+  saat dilihat besar.
+
+## v4 — Combo, dash, 3 arena, CPU 3 level, fighter lebih besar (30 Nov 2026 ~15:41–16:35 WIB)
+
+Target ndoro naik: bukan sekadar masuk LB, tapi MENANG. Hasil ronde 3:
+v2 peringkat 507 dari 6.709 (skor 579,304) — jauh dari 50 besar. Analisis
+Feed mendalam 15 entry terbaru (15:37–15:40 WIB): entry terkuat (5/5)
+punya fighter SEDANG-BESAR (1/4–1/3 tinggi layar), teks momen besar
+SELALU ada ("3 HIT COMBO!", "COUNTER!", angka damage "-16"), twist khas
+yang menonjol, dan cover gameplay (bukan judul/menu). Juri membaca
+SELURUH source code (dossier text 96 KB berisi kode) — jadi kedalaman
+yang benar-benar ada di kode ikut dinilai. v4 membangun semuanya sebagai
+fitur nyata, bukan pajangan. main.ts TIDAK diubah.
+
+### Yang berubah
+
+- **Sistem combo — `game/src/combo.js` (file baru)**: hit beruntun dalam
+  jendela 1,2 detik menaikkan combo counter; teks besar "2 HIT COMBO!" /
+  "3 HIT COMBO!" / "4 HITS! CHAIN COMBO"; angka damage mengambang di tiap
+  hit ("-8", "-14", "-16"); "COUNTER!" saat memukul lawan yang sedang
+  startup serangan; combo putus saat lawan berhasil block atau jendela
+  habis; counter combo kecil di HUD di bawah health bar penyerang.
+- **Dash — `combat.js` + `fighters.js`**: double-tap arah gerak (A/D P1,
+  panah P2) = burst 12 frame @ 950 px/s + cooldown 30 tick; pose lunge
+  rendah sendiri di `fighterPose`; autopilot HARD juga dash.
+- **3 arena — `game/src/arenas.js` (file baru)**: Ember Arena (senja,
+  sudah ada), Frost Bridge (bulan es pucat, aurora hijau, salju turun,
+  rim cyan), Neon Rooftop (bulan magenta, rim magenta, spark neon
+  naik). Pilih arena di layar select dengan W/S (kotak "ARENA: ◀ … ▶"
+  di bawah kartu); tiap arena: palet langit + matahari + gunung +
+  platform + pylon + partikel ambient berbeda (bara/salju/spark).
+- **CPU 3 level — `config.js` CPU_LEVELS + `combat.js` autopilotPad**:
+  EASY / NORMAL / HARD, diganti dengan G di layar select (kotak "CPU:
+  HARD (G)"). EASY: block 12%, jarang serang, tidak dash. NORMAL:
+  perilaku v3. HARD: block 50%, serang lebih sering, lompat 4%, dash.
+- **Fighter lebih besar**: kamera zoom 1.3 → 1.45, anchor y 440 → 506
+  (supaya lantai arena tetap di tepi bawah), camX clamp [441, 839];
+  fighter kini ~41% tinggi layar. Torso diperbaiki: bahu +14 px,
+  pinggang −22 px (tidak kotak lagi).
+- **Cacat v3 diperbaiki**: tubuh KO diangkat −34 px (dulu −14) dan
+  adegan KO digeser ke kiri (pemenang x −340, yang kalah x −80 dari
+  tengah) — meter SPECIAL kanan bawah kini bersih; label combo dan
+  angka damage sisa simulasi direset di adegan special/KO.
+- **Bug input yang ketemu saat play-test**: `pressed` (tekanan tombol)
+  diproses di SETIAP sub-step dalam satu frame — satu ketukan W/S/G
+  mengganti arena/level 2–3 kali secara acak. Diperbaiki di
+  `game/src/main.js` (bukan main.ts): sub-step pertama memakai pad
+  asli, sub-step berikutnya hanya `held` tanpa `pressed`, `confirm`
+  hanya sekali. Bug ini juga ada di v3 (pemilih fighter bisa loncat
+  2–3 kartu per ketukan) — kini semua ketukan tepat satu aksi.
+- **Screenshot v4** (1280×720, semua < 256 KiB): 1-cover "3 HIT COMBO!"
+  + "-8"/"-14" (108 KB), 2-select dengan pemilih arena (Frost Bridge)
+  + CPU HARD (158 KB), 3-special "INFERNO BURST!" + "-16" (108 KB),
+  4-ko "K.O.!" + "PLAYER 1 WINS", tubuh jauh dari meter (104 KB).
+  Dua iterasi perbaikan visual: "ENTER → FIGHT!" sempat menabrak kotak
+  ARENA/CPU (layout select dirapatkan); `&arena=` sempat tidak bekerja
+  karena `stageShot` menimpa arena (dihapus penimpaannya).
+
+### Verifikasi v4 (30 Nov 2026 ~16:30 WIB)
+
+- Play-test Playwright (`node shoot.mjs`): **ALL SHOTS + PLAYTEST OK**.
+  Arena 0 → 2 → 0 → 1 (W/S); dash double-tap D: dashT 9,
+  dashCooldown 28, arah 1; 14 jab → health P2 100 → 58, **combo 7**,
+  3 angka damage hidup; CPU level 1 → 2 (G); VS CPU sampai fight.
+  Tanpa error console/page.
+- Arena dicek terpisah (`node check-arenas.mjs` + baca gambar): Frost
+  (bulan es, aurora, salju) dan Neon (bulan magenta, spark pink/cyan)
+  terbaca jelas berbeda dari Ember.
+- Contact sheet ala juri + tiap shot 380 px (`/tmp/contact-sheet-v4.jpg`):
+  cover, select, special, KO semuanya terbaca — teks momen besar,
+  health bar, timer, dan aksi tetap jelas.
+- **Simulasi grader persis** (copy read-only 0444/0555, cwd=/, user
+  nobody 65534, /output fresh mode 0777): **EXIT=0**, dossier.json
+  755.660 byte (di bawah cap 1,5 MiB), 4 screenshot tersalin.
+  main.ts tidak diubah (grep: 0 kemunculan `rmSync('/output'`).
+
+### Penilaian jujur vs entry terkuat (INKFALL DUEL, Iron Bastion vs Jade Phantom v7, Night Market Rumble)
+
+- v4 sekarang **setara kelas atas** di semua yang bisa dibaca juri dari
+  screenshot + source: fighter besar berwajah + bersenjata, teks momen
+  besar + angka damage di SEMUA shot, combo/dash/3 arena/CPU 3 level
+  benar-benar ada di kode (bukan pajangan), select screen lengkap
+  dengan arena + level CPU. Ini menutup semua kelemahan umum yang
+  ditemukan di analisis (cover tanpa gameplay, HUD padat, latar datar,
+  tema generik tanpa twist mekanik).
+- Yang **masih di bawah** yang terkuat: (1) tema Ember vs Frost tetap
+  generik — tidak ada twist budaya/visual sekuat pasar malam Indonesia
+  atau wayang; nama "Ember Clash" dipakai 3 entry berbeda;
+  (2) karakter tetap vektor datar geometris, bukan ilustrasi painterly
+  seperti Emberfall Arena atau INKFALL; (3) fireball masih orb
+  bercahaya; (4) ring shockwave di adegan KO agak jauh dari tubuh yang
+  tergeletak.
+- Peluang: masuk 200 besar (final heat) kini realistis; masuk 50 besar
+  berbayar jauh lebih mungkin daripada v2 (507) tapi **bukan jaminan** —
+  lapangan 6.709 entry dan selisih skor di sekitar kita rapat (502 cuma
+  580,270 vs kita 579,304), jadi naik ke 50 besar butuh juri menilai
+  v4 jauh lebih baik daripada v2, dan itu tidak bisa dipastikan dari
+  sini. Menang (top 3) tetap butuh keberuntungan + selera juri di hari
+  final, bukan cuma fitur.
+- Tidak ada fitur yang dipotong: semua 9 poin brief selesai dan
+  terverifikasi sebelum 17:30 WIB.
