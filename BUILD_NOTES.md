@@ -298,3 +298,94 @@ fitur nyata, bukan pajangan. main.ts TIDAK diubah.
   final, bukan cuma fitur.
 - Tidak ada fitur yang dipotong: semua 9 poin brief selesai dan
   terverifikasi sebelum 17:30 WIB.
+
+## v5 — Upgrade rendering: dari vektor datar menjadi ilustrasi (30 Nov 2026 ~16:02–17:15 WIB)
+
+Ndoro bertanya "bisa dibuat ga vektor?" Jawabannya: sprite raster
+gambar-tangan penuh TIDAK realistis dalam sisa waktu (butuh sprite sheet
+multi-pose yang konsisten + risiko authorship), jadi yang dikerjakan
+adalah **rendering ilustrasi di atas geometri yang sudah ada** — pose,
+sendi, logika game, kontrol, combo, dash, arena, CPU semuanya TIDAK
+berubah. Hanya `game/src/render.js` (+526/−103 baris) + 4 screenshot
+yang berubah; main.ts TIDAK disentuh (grep: 0 kemunculan
+`rmSync('/output'`).
+
+### Yang berubah
+
+- **Karakter — bukan lagi flat fill**: tiap bagian tubuh pakai gradien
+  multi-stop (terang di atas, gelap di bawah/tepi) — torso (dada terang →
+  pinggang gelap + highlight lembut + lipatan kain + rim light elemen di
+  tepi depan), jubah (gradien gelap + 2 lipatan + rim light), lengan/kaki
+  (gradien sepanjang tulang + highlight tepi), pauldrons (radial metal +
+  specular putih), kulit (radial terang → gelap + blush pipi + titik
+  specular di mata), rambut/helm per fighter (gradien api emas→oranye,
+  mahkota es putih→cyan, rambut Kazu ungu gelap, helm Bryn + tanduk
+  tulang), senjata (pedang gradien, kristal tongkat, katana putih→ungu,
+  orb batu radial), emblem (radial putih→trim), kepalan/sepatu (gradien +
+  highlight). Outline wajah digambar 6 busur dengan jitter 1 px dan
+  outline torso di-stroke dua kali (offset 1 px) supaya terasa
+  gambar-tangan, bukan CAD.
+- **Background — sapuan cat**: stage di-prerender SEKALI per arena ke
+  offscreen canvas 1280x720 (langit radial hangat + 7 awan lembut +
+  halo matahari lebih besar + pita cahaya horizon + haze atmosfer di
+  antara dua baris gunung + sheen di lantai arena). Yang tetap hidup:
+  bintang (sprite dot glow, bukan kotak), aurora Frost, pulse pylon.
+- **Grain + vignette**: pola noise 128x128 (seeded, deterministik) +
+  vignette radial, digabung SEKALI ke canvas finish 1280x720, lalu satu
+  drawImage per frame — BUKAN pattern fill per frame (itu sempat
+  menjatuhkan FPS 37,7 → 23,3 di headless Playwright).
+- **Efek**: fireball berlapis (lidah oranye + lidah kuning + inti putih,
+  flicker dengan waktu — bukan orb polos); shard es / petir / batu
+  bergradien; spark besar + halo glow; shockwave + halo luar lembut;
+  shield block baru: busur gradien di depan fighter yang guard.
+- **HUD**: health bar + kartu select bergradien.
+
+### Verifikasi v5
+
+- Play-test Playwright (`node shoot.mjs`): **ALL SHOTS + PLAYTEST OK**
+  (arena 0→2→0→1; dashT 7; 14 jab → health P2 100→58, combo 7,
+  3 damage numbers; CPU 1→2; VS CPU sampai fight; tanpa error).
+- **FPS**: 52,0 fps saat fight live di headless Playwright — LEBIH
+  CEPAT dari v4 (37,7 fps di lingkungan yang sama), karena stage yang
+  di-prerender (satu drawImage) lebih murah daripada menggambar langit
+  + skyline + gunung + platform sebagai vektor tiap frame. (Di Chrome
+  desktop dengan akselerasi GPU, keduanya seharusnya 60 fps; angka di
+  sini dari software rendering headless.)
+- Contact sheet ala juri + tiap shot 380 px (`/tmp/contact-sheet-v4.jpg`):
+  keempat shot terbaca — teks momen besar, health bar, timer, aksi.
+- **Simulasi grader persis** (copy read-only 0444/0555, cwd=/, user
+  nobody 65534, /output fresh mode 0777): **EXIT=0**, dossier.json
+  880.620 byte (naik dari 755.660 karena render.js lebih panjang —
+  masih jauh di bawah cap 1,5 MiB), 4 screenshot tersalin.
+- Screenshot v5 (1280x720, semua < 256 KiB): 1-cover 131 KB,
+  2-select 181 KB, 3-special 125 KB, 4-ko 120 KB.
+
+### Penilaian jujur: apakah ini benar-benar ilustrasi?
+
+- **Jujur: ini "vektor bergradien yang terasa hidup", BUKAN ilustrasi
+  painterly penuh.** Yang berubah nyata: fighter kini punya volume —
+  dada terang, pinggang gelap, highlight logam, kulit ber-shading,
+  rim light elemen — dan langit punya kedalaman (awan, haze, halo).
+  Di contact sheet 768 px, v5 jelas lebih kaya dan lebih hangat
+  daripada v4. Tapi bentuk dasarnya tetap geometri yang sama: torso
+  trapesium, lengan/kaki kapsul, gunung poligon, gedung kotak. Sekali
+  pandang, mata masih membaca "game vektor yang di-shading bagus",
+  bukan "gambar tangan" seperti Emberfall Arena atau INKFALL yang
+  garisnya organik dan teksturnya tidak beraturan. Fireball memang
+  lebih baik (lidah api berlapis) tapi masih kecil dan rapi; outline
+  goyang 1 px hampir tidak terlihat di ukuran kecil.
+- **Yang masih kalah dari yang terkuat**: (1) garis dan siluet masih
+  geometris — tidak ada sapuan kuas yang tidak beraturan; (2) tema
+  Ember vs Frost tetap generik, nama "Ember Clash" dipakai 3 entry;
+  (3) ring shockwave KO masih agak jauh dari tubuh yang tergeletak.
+- **Verdict**: v5 **jelas lebih bagus dari v4** — satu langkah nyata ke
+  arah ilustrasi, plus lebih cepat (52 vs 37,7 fps). Layak menggantikan
+  v4 sebagai entry final. Tapi ekspektasi harus dijaga: ini bukan
+  lompatan visual sebesar v2→v3; ini polesan, bukan transformasi.
+  Peluang 50 besar naik sedikit dari v4; top 10 tetap butuh juri yang
+  menilai keseluruhan paket (combo/dash/3 arena/CPU + visual ini)
+  lebih tinggi dari puluhan entry sekelas.
+- Catatan izin: user 30 Nov 2026 16:06 WIB bilang "ngga usah nunggu
+  izin, langsung submit kalau udah setara" — v5 boleh langsung
+  di-submit begitu dinilai setara entry terkuat, tanpa minta izin dulu.
+  v4 tetap jaring pengaman kalau v5 dinilai tidak setara.
