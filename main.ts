@@ -4,7 +4,7 @@
 // library, so the judge reads exactly what the gate rebuilds. Outside the
 // grader, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -15,8 +15,12 @@ const gameDir = join(here, 'game');
 const shotsDir = join(here, 'screenshots');
 
 // Start from an empty output directory so a stale file can never leak in.
-rmSync(outDir, { recursive: true, force: true });
+// The grader mounts /output itself (owned by root): never remove, rename or
+// chmod the directory itself — only the entries inside it.
 mkdirSync(outDir, { recursive: true });
+for (const entry of readdirSync(outDir)) {
+  rmSync(join(outDir, entry), { recursive: true, force: true });
+}
 cpSync(gameDir, join(outDir, 'game'), { recursive: true });
 mkdirSync(join(outDir, 'screenshots'), { recursive: true });
 if (existsSync(shotsDir)) {
