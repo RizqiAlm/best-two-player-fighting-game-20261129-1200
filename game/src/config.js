@@ -46,14 +46,37 @@ export const PROJECTILE = { speed: 640, width: 44, height: 34, life: 1.6 };
 /** Chip damage a blocked hit still deals, and the blockstun after it. */
 export const BLOCK = { chip: 1, stun: 9 };
 
+/** Combo rules: hits inside this window (seconds) chain into one combo. */
+export const COMBO = { windowSeconds: 1.2 };
+
+/**
+ * Dash: double-tap a direction to burst forward or back. The second tap
+ * must land within doubleTapTicks (0.3 s) of the first; the burst lasts
+ * `frames` ticks, then a short cooldown stops dash-spam.
+ */
+export const DASH = {
+  doubleTapTicks: 18,
+  frames: 12,
+  speed: 950,
+  cooldownTicks: 30,
+};
+
+/** CPU difficulty levels, picked on the select screen for VS CPU. */
+export const CPU_LEVELS = [
+  { id: 'easy', name: 'EASY', desc: 'Slow to react, rarely guards.' },
+  { id: 'normal', name: 'NORMAL', desc: 'A fair fight.' },
+  { id: 'hard', name: 'HARD', desc: 'Fast hands, guards a lot, dashes in.' },
+];
+
 export const PALETTE = {
-  skyTop: '#241536',
-  skyMid: '#57294a',
-  skyLow: '#c65a3c',
+  skyTop: '#070312',
+  skyMid: '#1a0b33',
+  skyLow: '#3d1454',
+  horizonGlow: '#c65a3c',
   sun: '#ffb347',
-  mountainFar: '#3a2340',
-  mountainNear: '#2a1a2e',
-  floor: '#241a26',
+  mountainFar: '#1c0f2e',
+  mountainNear: '#12081f',
+  floor: '#05030a',
   floorLine: '#3a2a3d',
   torch: '#ff9a3c',
   ember: '#ffb347',
@@ -68,6 +91,12 @@ export const PALETTE = {
   meterP2: '#7ce7ff',
   spark: '#ffe9a8',
   ko: '#ff2e4d',
+  // Neon over dark: the arena rim and accents that make the frame glow.
+  rimCyan: '#37e0ff',
+  rimMagenta: '#ff4fd8',
+  platform: '#180c26',
+  platformEdge: '#2a1840',
+  neonOrange: '#ff7a2e',
 };
 
 export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -83,6 +112,9 @@ export const FIGHTERS = [
     id: 'agnar',
     name: 'AGNAR',
     title: 'Ember Knight',
+    role: 'BALANCED',
+    desc: 'A knight whose blade burns with every swing.',
+    skin: '#e8b08a',
     body: '#e2482e',
     dark: '#8f2415',
     trim: '#ffb347',
@@ -98,6 +130,9 @@ export const FIGHTERS = [
     id: 'sylvi',
     name: 'SYLVI',
     title: 'Frost Warden',
+    role: 'AGILE',
+    desc: 'A warden who turns winter into a weapon.',
+    skin: '#dcefff',
     body: '#2fa8d8',
     dark: '#145a7d',
     trim: '#aee9ff',
@@ -113,6 +148,9 @@ export const FIGHTERS = [
     id: 'kazu',
     name: 'KAZU',
     title: 'Storm Ronin',
+    role: 'SWIFT',
+    desc: 'A ronin faster than his own lightning.',
+    skin: '#e6d5f5',
     body: '#8b5cf6',
     dark: '#4c2a85',
     trim: '#e9d5ff',
@@ -128,6 +166,9 @@ export const FIGHTERS = [
     id: 'bryn',
     name: 'BRYN',
     title: 'Mountain Brawler',
+    role: 'HEAVY',
+    desc: 'A brawler who hits like a falling mountain.',
+    skin: '#c9a06a',
     body: '#4d9b4d',
     dark: '#2a5a2a',
     trim: '#d8f3a0',
